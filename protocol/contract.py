@@ -1,0 +1,222 @@
+"""Versioned wire contract. Reuse the agent's inbound and action models verbatim."""
+
+import argparse
+import json
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import Field, TypeAdapter
+
+from doppio.adapters.stdio import MAX_LINE
+from doppio.domain import actions as a
+from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
+from doppio.domain.schema import Strict
+
+ROOT = Path(__file__).resolve().parent
+VERSION = 1
+SPEC = ROOT / f"doppio-protocol.v{VERSION}.json"
+Counter = Annotated[int, Field(ge=0, le=2**63 - 1)]
+
+
+class Move(Strict):
+    op: Literal["move"]
+    direction: a.Direction
+
+
+class Hit(a.Point):
+    op: Literal["hit"]
+
+
+class Sample(Strict):
+    op: Literal["sample"]
+    seconds: float = Field(ge=0, le=86400, allow_inf_nan=False)
+
+
+class Photo(a.Point):
+    op: Literal["photo"]
+    winner: str = Field(min_length=1, max_length=40)
+
+
+# Exclude conversational, overlay and wait operations. The last four are lease-only.
+DesktopAction = Annotated[
+    a.Click
+    | a.Drag
+    | a.CanvasText
+    | a.Scroll
+    | a.Key
+    | a.TypeText
+    | a.Fill
+    | a.Insert
+    | a.Revise
+    | a.Press
+    | a.Open
+    | a.Search
+    | a.Play
+    | a.Track
+    | a.Clock
+    | a.Scan
+    | a.Video
+    | a.Mail
+    | a.Send
+    | a.SendVisible
+    | a.Round
+    | Move
+    | Hit
+    | Sample
+    | Photo,
+    Field(discriminator="op"),
+]
+
+
+class Envelope(Strict):
+    epoch: Counter
+    turn: Counter
+
+
+class Fatal(Strict):
+    event: Literal["fatal"]
+    message: str
+
+
+class Ready(Envelope):
+    event: Literal["ready"]
+    endpoints: dict[str, str]
+    missing: list[str]
+    minutes: int = Field(ge=1, le=240)
+
+
+class Signal(Envelope):
+    event: Literal["idle", "release", "listening", "question", "pcm_end"]
+
+
+class Notice(Envelope):
+    event: Literal["status", "pause", "mic_error", "error"]
+    message: str
+
+
+class Text(Envelope):
+    event: Literal["partial", "utterance"]
+    text: str
+
+
+class Reply(Envelope):
+    event: Literal["reply"]
+    text: str
+    spoken: bool
+
+
+class ConfirmationOnset(Envelope):
+    event: Literal["confirmation_onset"]
+    id: str = Field(min_length=1, max_length=128)
+
+
+class ConfirmationText(Envelope):
+    event: Literal["confirmation_text"]
+    id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=5000)
+
+
+class Invalidate(Envelope):
+    event: Literal["invalidate"]
+    takeover: Epoch | None = None
+
+
+class FrameAck(Envelope):
+    event: Literal["frame_ack"]
+    seq: Counter
+
+
+class Scene(Envelope):
+    event: Literal["overlay"]
+    window: Window | None = None
+    marks: list[a.Mark] = Field(max_length=25)
+
+
+class Playback(Envelope):
+    event: Literal["pcm"]
+    pcm: str = Field(min_length=1, max_length=5120)
+    confirmation: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class Metric(Envelope):
+    event: Literal["metric"]
+    name: str = Field(min_length=1)
+    ms: float = Field(ge=0, allow_inf_nan=False)
+
+
+class BoundRequest(Envelope):
+    epoch: Epoch
+    id: str = Field(min_length=1, max_length=128)
+    window: Window
+    seq: Counter
+
+
+class Proposal(BoundRequest):
+    event: Literal["action"]
+    action: DesktopAction
+    routine: bool = False
+
+
+class TargetWindow(BoundRequest):
+    event: Literal["target_window"]
+    key: WindowKey
+    present: bool
+
+
+OUTBOUND = TypeAdapter(
+    Annotated[
+        Fatal
+        | Ready
+        | Signal
+        | Notice
+        | Text
+        | Reply
+        | ConfirmationOnset
+        | ConfirmationText
+        | Invalidate
+        | FrameAck
+        | Scene
+        | Playback
+        | Metric
+        | Proposal
+        | TargetWindow,
+        Field(discriminator="event"),
+    ]
+)
+ADAPTERS = {"client": MESSAGES, "service": OUTBOUND}
+
+
+def schema() -> dict:
+    directions, common = TypeAdapter.json_schemas(
+        [(side, "validation", adapter) for side, adapter in ADAPTERS.items()]
+    )
+    defs = common["$defs"]
+    for (side, _), definition in directions.items():
+        defs[side] = definition
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": f"urn:doppio:protocol:v{VERSION}",
+        "title": "Doppio inherited pipes",
+        "x-client-record-bytes": MAX_LINE,
+        "oneOf": [{"$ref": f"#/$defs/{side}"} for side in ADAPTERS],
+        "$defs": defs,
+    }
+
+
+def render() -> str:
+    return json.dumps(schema(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true", help="Regenerate the schema for review")
+    args = parser.parse_args()
+    expected = render()
+    if args.write:
+        SPEC.write_text(expected, encoding="utf-8")
+    elif not SPEC.is_file() or SPEC.read_text(encoding="utf-8") != expected:
+        raise SystemExit("Protocol drift. Review the changes and run make protocol-schema.")
+
+
+if __name__ == "__main__":
+    main()

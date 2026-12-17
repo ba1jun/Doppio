@@ -1,0 +1,191 @@
+<p align="center">
+  <img src="docs/assets/icon.png" width="84" alt="Doppio">
+</p>
+
+<h1 align="center">Doppio</h1>
+<p align="center"><strong>能边听、边说、边操作的 macOS 全双工桌面助手</strong></p>
+<p align="center">
+  <a href="README.md">English</a> · 简体中文
+</p>
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#配置-api">配置 API</a> ·
+  <a href="#开启语音">开启语音</a> ·
+  <a href="docs/README.md">文档</a> ·
+  <a href="#路线图">路线图</a> ·
+  <a href="#参与贡献">参与贡献与加入微信群</a>
+</p>
+
+Doppio 在操作应用、回答问题的同时，仍能听到你的指令。你可以让它找按钮、在窗口上画标记，或直接修改文档。它说到一半，你也可以插话说 **“等一下，标题保留，只改第二段。”** Doppio 会停止播报，听完新的要求，再根据窗口里的最新内容继续操作。
+
+![Doppio 如何在持续采集画面、处理语音和操作桌面时响应用户打断](assets/doppio-architecture.gif)
+
+<p align="center">
+  <a href="assets/doppio-architecture.png">静态架构图</a> ·
+  <a href="docs/architecture.md">系统设计</a> ·
+  <a href="docs/protocol.md">会话协议</a>
+</p>
+
+## 工作原理
+
+**Swift 客户端**负责画面采集、音频播放、屏幕标注和桌面输入。**跨平台 Python 控制器**分别调用决策、推理、语音识别和语音合成四类 API。两个进程通过私有管道交换有明确类型的消息。
+
+| 环节 | 系统如何处理 |
+|---|---|
+| 观察 | ScreenCaptureKit 每秒最多采集 20 帧。等待控制器确认上一帧时，Mac 只保留最新一帧待发送的画面。 |
+| 决策 | Jev 可以直接选中可见控件。[桌面控制器](docs/backend.md#decision-recovery)等待 Jev 返回结果的时间上限为纯文本 1.4 秒、带图 2.5 秒。Terra 负责处理不确定的判断和多步规划。 |
+| 执行 | Mac 在输入前核对窗口、操作目标和权限。控制器根据新的画面决定下一步。常规编辑可以静默完成。 |
+| 打断 | 播放语音时，识别仍在继续。检测到新的话语后，系统会取消待执行的操作、清空播放队列，并忽略上一轮迟到的结果。 |
+
+## 快速开始
+
+**建议先用键盘体验。** 你需要 macOS 14 或更高版本，以及推理和决策两个 API 的访问权限。从源码运行还需要 Xcode 16 或更高版本和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。
+
+```sh
+git clone https://github.com/bigai-nlco/Doppio.git
+cd Doppio
+make setup
+open -e .env config/credentials.yaml
+```
+
+`make setup` 按锁文件安装 Python 依赖。两个私有配置文件只在缺失时创建，已有配置会保留。
+
+<details>
+<summary><strong>已有 Mac 版 ZIP 压缩包？</strong> 使用内置的 Python 服务</summary>
+
+解压后把 Doppio 拖到“应用程序”并打开，按下方说明完成授权。在 **Settings → Models → Config…** 中找到 `~/Library/Application Support/Doppio/credentials.yaml`，在同一目录创建 `.env`。按下方说明配置后，退出并重新打开 Doppio。本页中的终端命令需要在源码目录下运行。参阅[安装与签名](docs/deployment.md)。
+
+</details>
+
+### 配置 API
+
+在仓库根目录的私有文件 `.env` 中填入以下两项密钥。请保留 [`.env.example`](.env.example) 原样，勿将密钥提交到仓库。
+
+```dotenv
+DOPPIO_REASONING_KEY=
+DOPPIO_DECISION_KEY=
+```
+
+打开 `config/credentials.yaml`，根据服务商提供的模型名称和 API 基础地址核对以下两段配置。保留[完整模板](config/credentials.example.yaml)中的其他部分，包括仅用键盘时暂时用不到的 `asr` 和 `tts`。
+
+```yaml
+reasoning:
+  model: gpt-6.1-terra
+  base_url: https://api.openai.com/v1
+  key_env: DOPPIO_REASONING_KEY
+  effort: low
+
+decision:
+  model: jev-1.14.0
+  base_url: https://api.typesafe.ai/v1
+  key_env: DOPPIO_DECISION_KEY
+  images: true
+```
+
+`key_env` 对应 `.env` 里的变量名。基础地址填到 `/v1` 即可。Doppio 调用 Terra 时会自动追加 `/responses`，直连 Jev 时会追加 `/systemone`。更改配置后请重启应用。
+
+<details>
+<summary>使用网关、OpenRouter 或本地部署的 GS1 决策服务</summary>
+
+- **推理网关** — 将 `reasoning.base_url` 设为包含必要路径前缀的 HTTPS 基础地址，使用网关提供的模型别名和密钥。网关需要支持流式 Responses 接口。
+- **OpenRouter** — 将 `decision.base_url` 设为 `https://openrouter.ai/api/v1`，`model` 设为 `typesafe/jev-1.14`，`key_env` 设为 `OPENROUTER_API_KEY`。在 `.env` 中补充同名密钥。Doppio 会对这个域名使用 `/decisions` 接口。
+- **本地 GS1** — 如果已部署兼容的纯文本决策服务，用下方配置替换整个 `decision` 段，并按实际情况修改端口和模型别名。Terra 仍可能收到屏幕图像。
+
+```yaml
+decision:
+  model: GS1
+  base_url: http://127.0.0.1:8010/v1
+  images: false
+```
+
+可以通过 `DOPPIO_CONFIG` 和 `DOPPIO_ENV` 指定其他配置文件路径。详见[模型服务与鉴权](docs/models.md)。
+
+</details>
+
+### 运行第一条指令
+
+```sh
+make doctor && make run
+```
+
+`make doctor` 在本地检查配置。`make run` 首次运行时会构建 Mac 应用。请为 Doppio 开启**辅助功能**和**屏幕与系统音频录制**权限，然后点击 **Continue**。如果暂时没有语音服务，在 **Settings → General** 中关闭 **Speak**。
+
+<p align="center">
+  <img src="docs/assets/idle.png" width="252" alt="输入指令或打开麦克风">
+  <img src="docs/assets/voice.png" width="252" alt="共享预览窗口时听取指令">
+  <img src="docs/assets/compact.png" width="138" alt="紧凑模式">
+</p>
+
+在悬浮栏输入 **“打开计算器”** 并按回车，再试试 **“圈出清除按钮。”** 信息不足时，Doppio 会追问。执行重要操作前，它会提示你用文字或语音确认。如果只想看提示，可以关闭 **Settings → Desktop → Run routine actions**。
+
+> [!IMPORTANT]
+> 完成设置后，Doppio 会自动共享任务窗口。发出指令前请查看共享标识。访达没有打开窗口时，共享画面可能包含桌面图标。屏幕内容和指令可能会发送给模型服务商，API 调用可能产生费用。麦克风默认关闭。选择 **Pause Doppio** 可暂停共享和收音，连按两次 **Escape** 可结束会话。[隐私与控制](docs/safety.md)
+
+## 开启语音
+
+Doppio 使用 macOS 的默认输入和输出设备。配置模板默认使用[流式语音 API](docs/models.md#alternative-streaming-apis)。如果使用非流式 Qwen 服务，本地 Silero VAD 会检测你何时开口。Qwen 转写语音的同时，VoxTurn 判断你是否说完。Doppio 按短句请求语音合成，播放期间也能响应打断。
+
+<details>
+<summary><strong>通过 HTTP 接入 Qwen3-ASR 和 Qwen3-TTS</strong></summary>
+
+以下示例假设两项服务都运行在这台 Mac 上。请替换原有的 `asr` 和 `tts` 两段，并按实际部署修改模型名称和基础地址。Doppio 会自动追加 `/audio/transcriptions` 和 `/audio/speech`。若远程服务需要鉴权，请使用 HTTPS，在两段中分别将 `key_env` 设为 `DOPPIO_ASR_KEY` 和 `DOPPIO_TTS_KEY`，在 `.env` 中填写对应密钥。
+
+```yaml
+asr:
+  model: Qwen/Qwen3-ASR-1.7B
+  base_url: http://127.0.0.1:8000/v1
+  wire: batch
+  detector_root: turn
+  language: auto
+  silence_ms: 128
+  prewarm: true
+
+tts:
+  model: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+  base_url: http://127.0.0.1:8001/v1
+  wire: batch
+  voice: Katerina
+  mandarin_voice: Cherry
+  language: auto
+```
+
+服务端需要支持上述预设音色。你可以改用自己部署的音色，或使用[已获授权的参考音频](docs/voice.md)。安装本地检测器前，请阅读[安装说明和 VoxTurn 的非商业使用条款](docs/turns.md#voice-reference-and-deployment-boundaries)。
+
+```sh
+make turns
+make check-turns
+make probe
+```
+
+`make probe` 会实际调用四个服务。如果使用独立安装的 Mac 应用，请把 `detector_root` 改为已配置好的 `turn/` 目录的绝对路径。[非流式语音配置](docs/turns.md) · [设备检查](docs/hardware.md)
+
+</details>
+
+重启 Doppio，开启 **Speak** 并点击麦克风。试试 **“把你的回答显示成字幕。”** 趁它还在说话，接着说 **“移到左上角，再放大一点。”**
+
+## 路线图
+
+- [ ] 缩短从用户说完话到屏幕出现第一个操作结果的时间。
+- [ ] 提高页面跳转、窗口移动和编辑器焦点变化后的恢复能力。
+- [ ] 在更多音频设备、语言和噪声环境中验证打断与纠正。
+- [ ] 发布可复现的延迟数据和完整的 OSWorld 2.1 评测结果。
+- [ ] 提供已签名、经过 Apple 公证的 macOS 版本，并验证升级流程。
+- [ ] 复用同一套控制器，为更多平台开发桌面客户端。
+
+## 参与贡献
+
+**欢迎一起开发 Doppio。** 你可以提交 Pull Request，帮助改进窗口定位、测试不同设备和语言下的语音打断、接入新应用，或提供可复现的延迟测量结果。
+
+先阅读[开发指南](AGENTS.md)。用 `make test-core` 测试 Python 和 JavaScript，用 `make test-mac` 测试 Swift。反馈问题时，请说明应用版本、复现步骤和预期结果。请勿附上密钥、含隐私的截图或对话记录。
+
+[Python 控制器](docs/backend.md) · [Mac 客户端](docs/interface.md) · [应用集成](docs/adapters/README.md) · [基准评测](benchmark/README.md) · [自定义头像](skills/create-avatar/SKILL.md)
+
+<p align="center">
+  <strong>加入 Doppio 开发者微信群</strong><br>
+  用微信扫码入群，讨论开发想法，或找伙伴一起测试你的改动。<br>
+  <a href="assets/wechat-group.jpg"><img src="assets/wechat-group.jpg" width="300" alt="微信扫码加入 Doppio 开发者群"></a>
+</p>
+
+## 许可证
+
+Doppio 采用 [MIT 许可证](LICENSE)。改编自 Freefall 的代码保留[原许可声明](mac/Resources/Freefall-LICENSE.txt)。可选的 [VoxTurn 模型](docs/turns.md#voice-reference-and-deployment-boundaries)另受非商业使用条款约束。

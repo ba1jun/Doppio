@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Doppio • Reaction test</title>
+<style>
+  html,body { margin:0; height:100%; background:#fcfaf5; font:16px system-ui; color:#353230 }
+  canvas { width:100%; height:100%; display:block }
+  section { position:absolute; inset:0; display:grid; place-content:center; text-align:center }
+  section[hidden] { display:none }
+  h1 { font:650 42px system-ui; letter-spacing:-1.5px; margin:0 }
+  p { max-width:470px; line-height:1.6; margin:12px auto 20px }
+  button { border:none; border-radius:18px; padding:12px 22px; font:600 16px system-ui; background:#282526; color:white }
+  a { color:inherit; display:block; margin-top:20px }
+</style>
+<canvas aria-label="Visual reaction field"></canvas>
+<section>
+  <h1>Catch the dot</h1>
+  <p>Hit the red disk. Every hit moves it to a new spot. The first hit starts the 60-second run. Resizing or hiding the tab invalidates it.</p>
+  <button>Prepare a fresh run</button>
+</section>
+<script>
+const canvas=document.querySelector("canvas"), context=canvas.getContext("2d")
+const dialog=document.querySelector("section"), button=document.querySelector("button")
+const radius=23, duration=60000
+let seed, random, x, y, start, presented, report, running=false, timer, showing=false
+function position(){
+  const pick=()=>{random=(Math.imul(1664525,random)+1013904223)>>>0; return random/4294967296}
+  let oldX=x, oldY=y
+  do {
+    x=40+pick()*(innerWidth-80)
+    y=40+pick()*(innerHeight-80)
+  } while(oldX && Math.hypot(x-oldX,y-oldY)<70)
+  showing=false
+  requestAnimationFrame(() => {
+    if(!running) return
+    context.clearRect(0,0,innerWidth,innerHeight)
+    context.fillStyle="#ef3025"
+    context.beginPath()
+    context.arc(x,y,radius,0,Math.PI*2)
+    context.fill()
+    presented=performance.now()
+    showing=true
+  })
+}
+button.onclick=()=>{
+  if(innerWidth<320||innerHeight<280) return
+  document.querySelector("a")?.remove()
+  seed=crypto.getRandomValues(new Uint32Array(1))[0]
+  random=seed
+  report={seed,width:innerWidth,height:innerHeight,duration_ms:duration,invalid:false,hits:0,misses:0,reactions_ms:[]}
+  start=null; x=null; running=true; dialog.hidden=true
+  canvas.width=innerWidth*devicePixelRatio; canvas.height=innerHeight*devicePixelRatio
+  context.scale(devicePixelRatio,devicePixelRatio)
+  position()
+}
+function end(invalid){
+  if(!running) return
+  running=false
+  clearTimeout(timer)
+  report.invalid=invalid
+  report.accuracy=report.hits/Math.max(1,report.hits+report.misses)
+  context.clearRect(0,0,innerWidth,innerHeight)
+  dialog.hidden=false
+  dialog.querySelector("h1").textContent=invalid?"Run invalid":report.hits+" hits / min"
+  dialog.querySelector("p").textContent=report.misses+" misses · "+(100*report.accuracy).toFixed(1)+"% accuracy"
+  const link=document.createElement("a")
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(report)],{type:"application/json"}))
+  link.download="reaction-"+seed+".json"; link.textContent="Download measurements"; dialog.append(link)
+}
+canvas.onpointerdown=e=>{
+  if(!running||!e.isTrusted) return
+  const t=performance.now()
+  if(start && t-start>=duration){end(false);return}
+  if(!showing||Math.hypot(e.clientX-x,e.clientY-y)>radius){ if(start)report.misses++; return }
+  if(!start){start=t;timer=setTimeout(()=>end(false),duration)}
+  else { report.hits++;report.reactions_ms.push(t-presented) }
+  position()
+}
+window.onresize=()=>end(true)
+document.onvisibilitychange=()=>{if(document.hidden) end(true)}
+</script>
+</html>

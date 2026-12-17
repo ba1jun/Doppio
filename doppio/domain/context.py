@@ -1,0 +1,187 @@
+"""Bounded conversational state and per-session settings."""
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import NotRequired, TypedDict
+
+from .actions import Captions, Overlay
+from .annotations import resolve_overlay
+from .capabilities import APPLICATIONS, PARENT_SERVICE
+from .captions import CaptionMark, CaptionSurface
+from .events import Control
+
+
+@dataclass(frozen=True, slots=True)
+class Frame:
+    seq: int
+    window: str
+    app: str
+    image: str = field(repr=False)
+    received: float
+    captured_at_ns: int | None = None
+    target: str | None = None
+    foreground: bool = True
+    desktop: bool = False
+    desktop_unavailable: bool = False
+
+    def same_surface(self, other: "Frame | None") -> bool:
+        return other is not None and (
+            self.app,
+            self.window,
+            self.target,
+            self.foreground,
+            self.desktop,
+            self.desktop_unavailable,
+        ) == (
+            other.app,
+            other.window,
+            other.target,
+            other.foreground,
+            other.desktop,
+            other.desktop_unavailable,
+        )
+
+    def same_view(self, other: "Frame | None") -> bool:
+        return other is not None and self.same_surface(other) and self.image == other.image
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchTiming:
+    """Sequence fences on the pipe and the final native input on the capture clock."""
+
+    sent_seq: int
+    receipt_seq: int
+    posted_at_ns: int | None
+    focus_verified: bool = False
+
+    def shows_after(self, image_seq: int, captured_at_ns: int | None) -> bool:
+        # Adapted from Freefall's capture/ring.py (see mac/Resources/Freefall-LICENSE.txt).
+        # Never let a heartbeat re-date the pixels, or a partial clock pair prove freshness.
+        if self.posted_at_ns is None:
+            return image_seq > self.receipt_seq
+        return (
+            image_seq > self.sent_seq
+            and captured_at_ns is not None
+            and captured_at_ns > self.posted_at_ns
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Created only on a new control epoch. Model output cannot change these."""
+
+    control: bool
+    assisted: bool
+    voice: bool
+    proactive: bool
+    applications: frozenset[str]
+    instructions: str = field(repr=False)
+    pace: float
+    effort: str
+    continuous: bool = False
+    revision: bool = False
+
+    @classmethod
+    def start(cls, request: Control) -> "Settings":
+        apps = frozenset(APPLICATIONS if request.apps is None else request.apps).intersection(
+            APPLICATIONS
+        )
+        # A nested view is a controller workflow, never an OS launch target.
+        apps = apps.difference(PARENT_SERVICE).union(
+            view for view, parent in PARENT_SERVICE.items() if parent in apps
+        )
+        return cls(
+            control=request.control,
+            continuous=request.control and request.continuous,
+            revision=request.control and request.continuous and request.revision,
+            assisted=request.assisted and request.control,
+            voice=request.voice,
+            proactive=request.proactive,
+            applications=apps,
+            instructions=request.instructions[:2000],
+            pace={"slow": 0.55, "normal": 0.2, "fast": 0.07}[request.pace],
+            effort=request.effort,
+        )
+
+
+class Clarification(TypedDict):
+    request: str
+    question: str
+    earlier: NotRequired[list[dict[str, str]]]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class InsertionProof:
+    window: str
+    target: str | None
+    id: str
+    text: str
+    expires: float
+
+
+@dataclass(slots=True, repr=False)
+class Conversation:
+    memory: str = ""
+    destination: str = ""
+    task_window: str | None = None
+    clarification: Clarification | None = None
+    delegation: str = ""
+    play_until: float = 0
+    history: deque[dict] = field(default_factory=lambda: deque(maxlen=12))
+    spans: deque[dict] = field(default_factory=lambda: deque(maxlen=20))
+    marks: dict[str, dict] = field(default_factory=dict)
+    captions: CaptionSurface = field(default_factory=CaptionSurface)
+    scores: dict[str, int] = field(default_factory=dict)
+    insertion: InsertionProof | None = None
+
+    def ask(self, request: str, question: str, previous: Clarification | None) -> None:
+        """Keep earlier missing details in order without turning answers into permissions."""
+        current: Clarification = {"request": request, "question": question}
+        if previous:
+            prior = {"request": previous["request"], "question": previous["question"]}
+            current["earlier"] = [*previous.get("earlier", []), prior][-3:]
+        self.clarification = current
+
+    def interrupt(self, turn: int, *, awaiting_evidence: bool) -> None:
+        if not self.spans or self.spans[-1]["turn"] != turn:
+            return
+        self.spans[-1] = {
+            **self.spans[-1],
+            "interrupted": True,
+            "unconfirmed_operation": awaiting_evidence,
+        }
+
+    @property
+    def caption(self) -> CaptionMark | None:
+        return self.captions.mark()
+
+    def visible(self) -> list[dict]:
+        items = list(self.marks.values())
+        caption = self.caption
+        return items if caption is None else [*items, caption.model_dump(exclude_none=True)]
+
+    def caption_reply(self, text: str, request: Captions | None = None) -> list[dict]:
+        self.captions = self.captions.change(request, text) if request else self.captions.follow(text)
+        return self.visible()
+
+    def update(self, overlay: Overlay) -> list[dict]:
+        self.marks = resolve_overlay(self.marks, overlay)
+        return self.visible()
+
+    def suspend(self) -> None:
+        self.insertion = None
+        self.task_window = None
+        # The native client already removed the visible overlays and leases.
+        self.destination = ""
+        self.delegation = ""
+        self.play_until = 0
+        self.marks.clear()
+        self.captions = CaptionSurface()
+
+    def forget(self) -> None:
+        self.suspend()
+        self.clarification = None
+        self.history.clear()
+        self.spans.clear()
+        self.scores.clear()
+        self.memory = ""

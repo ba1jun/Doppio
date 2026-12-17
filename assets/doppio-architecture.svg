@@ -1,0 +1,418 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1274" width="1800" height="1274" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc" stroke-linecap="round" stroke-linejoin="round">
+<title id="title">Doppio · Full-duplex computer use agent · Dual-system reasoning</title>
+<desc id="desc">Video and optional microphone audio continue during playback. Speaking interrupts a reply and cancels pending work. During an approval question, playback stops and the Mac checks the answer before acting. System 1 selects targets and reviews actions. System 2 plans and resolves uncertain choices. The controller checks for screen changes after input.</desc>
+<rect x="0" y="0" width="1800" height="1274" rx="0" fill="#FFFFFF"/>
+<g id="heading" >
+<g id="doppio" transform="translate(60 26) scale(0.8)">
+<title>Doppio</title>
+<path d="M50 26C44 26 40 14 28 14C12 14 5 39 5 58C5 79 22 86 50 86C78 86 95 79 95 58C95 39 88 14 72 14C60 14 56 26 50 26Z" fill="#4346EB"/>
+<rect x="32" y="45.5" width="10" height="15" rx="5" fill="#FFFCF2"/>
+<rect x="58" y="45.5" width="10" height="15" rx="5" fill="#FFFCF2"/>
+<path d="M45.5 61Q50 67.5 54.5 61" fill="none" stroke="#FFFCF2" stroke-width="3.5"/>
+</g>
+<text x="158" y="84" font-size="54" font-weight="700" fill="#151B32" letter-spacing="-1.65">Doppio</text>
+<text x="64" y="133" font-size="29" font-weight="400" fill="#495674" letter-spacing="-0.34">Full-duplex computer use agent · Dual-system reasoning</text>
+</g>
+<g id="full-duplex-session" >
+<title>The task window and enabled microphone stay live while Doppio speaks and works.</title>
+<rect x="60" y="167" width="1680" height="445" rx="27" fill="#F5F7FC" stroke="#DDE3EF" stroke-width="1.5"/>
+<path d="M90 293H1710 M90 432H1710 M90 525H1710" fill="none" stroke="#D9E1ED" stroke-width="1.4"/>
+<g transform="translate(91 210.5) scale(1.63)">
+<path d="M4 3H20Q22 3 22 5V15Q22 17 20 17H4Q2 17 2 15V5Q2 3 4 3Z M8 21H16 M12 17V21" fill="none" stroke="#006E65" stroke-width="1.9"/>
+</g>
+<text x="151" y="229" font-size="27" font-weight="700" fill="#151B32" letter-spacing="-0.45">Live video</text>
+<text x="151" y="257" font-size="21" font-weight="400" fill="#495674">Up to 20 fps</text>
+<g transform="translate(91 343.5) scale(1.63)">
+<path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0Z M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" fill="none" stroke="#006E65" stroke-width="1.9"/>
+</g>
+<text x="151" y="362" font-size="27" font-weight="700" fill="#151B32" letter-spacing="-0.45">Live audio</text>
+<text x="151" y="390" font-size="21" font-weight="400" fill="#495674">16 kHz mic · opt-in</text>
+<g transform="translate(91 457.5) scale(1.63)">
+<path d="M2 9H6L11 5V19L6 15H2Z M15 8a6 6 0 0 1 0 8 M18 5a10 10 0 0 1 0 14" fill="none" stroke="#4346DB" stroke-width="1.9"/>
+</g>
+<text x="151" y="476" font-size="27" font-weight="700" fill="#151B32" letter-spacing="-0.45">Speech out</text>
+<text x="151" y="504" font-size="21" font-weight="400" fill="#495674">24 kHz playback</text>
+<g transform="translate(91 550.5) scale(1.63)">
+<path d="M3 3L10.1 21L12.7 13.4L20.6 10.7Z M13 13.5L21 21.5" fill="none" stroke="#4346DB" stroke-width="1.9"/>
+</g>
+<text x="151" y="569" font-size="27" font-weight="700" fill="#151B32" letter-spacing="-0.45">App actions</text>
+<text x="151" y="597" font-size="21" font-weight="400" fill="#495674">macOS</text>
+<g id="video-stream" >
+<title>Frames from the selected task window.</title>
+<g transform="translate(365.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#DADCFF" stroke="#4346DB" stroke-width="1.25"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#DEEBEF"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="36" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="27" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<rect x="37" y="52" width="8.4" height="10" rx="1.4" fill="#A6ADFC"/>
+<rect x="48.8" y="45" width="8.4" height="17" rx="1.4" fill="#595BF1"/>
+<rect x="60.6" y="50" width="8.4" height="12" rx="1.4" fill="#A6ADFC"/>
+<rect x="72.4" y="38" width="8.4" height="24" rx="1.4" fill="#595BF1"/>
+<rect x="84.2" y="43" width="8.4" height="19" rx="1.4" fill="#A6ADFC"/>
+<rect x="96" y="34" width="8.4" height="28" rx="1.4" fill="#595BF1"/>
+<path d="M88 50l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(500.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#DADCFF" stroke="#4346DB" stroke-width="1.25"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#DEEBEF"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="36" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="27" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<rect x="37" y="52" width="8.4" height="10" rx="1.4" fill="#A6ADFC"/>
+<rect x="48.8" y="45" width="8.4" height="17" rx="1.4" fill="#595BF1"/>
+<rect x="60.6" y="50" width="8.4" height="12" rx="1.4" fill="#A6ADFC"/>
+<rect x="72.4" y="38" width="8.4" height="24" rx="1.4" fill="#595BF1"/>
+<rect x="84.2" y="43" width="8.4" height="19" rx="1.4" fill="#A6ADFC"/>
+<rect x="96" y="34" width="8.4" height="28" rx="1.4" fill="#595BF1"/>
+<path d="M46 55l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(635.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#DADCFF" stroke="#4346DB" stroke-width="1.25"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#DEEBEF"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="36" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="27" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<rect x="37" y="52" width="8.4" height="10" rx="1.4" fill="#A6ADFC"/>
+<rect x="48.8" y="45" width="8.4" height="17" rx="1.4" fill="#595BF1"/>
+<rect x="60.6" y="50" width="8.4" height="12" rx="1.4" fill="#A6ADFC"/>
+<rect x="72.4" y="38" width="8.4" height="24" rx="1.4" fill="#595BF1"/>
+<rect x="84.2" y="43" width="8.4" height="19" rx="1.4" fill="#A6ADFC"/>
+<rect x="96" y="34" width="8.4" height="28" rx="1.4" fill="#595BF1"/>
+<path d="M12 36l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(770.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#E2E5F6"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#CEEDE8" stroke="#008577" stroke-width="1.25"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="29" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="38" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35V62H37Z" fill="#CCEBE6"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35" fill="none" stroke="#008577" stroke-width="2.5"/>
+<circle cx="49" cy="50" r="2.4" fill="#008577"/>
+<circle cx="73" cy="42" r="2.4" fill="#008577"/>
+<circle cx="97" cy="39" r="2.4" fill="#008577"/>
+<path d="M13 37l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(905.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#E2E5F6"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#CEEDE8" stroke="#008577" stroke-width="1.25"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="29" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="38" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35V62H37Z" fill="#CCEBE6"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35" fill="none" stroke="#008577" stroke-width="2.5"/>
+<circle cx="49" cy="50" r="2.4" fill="#008577"/>
+<circle cx="73" cy="42" r="2.4" fill="#008577"/>
+<circle cx="97" cy="39" r="2.4" fill="#008577"/>
+<path d="M45 44l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(1040.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#E2E5F6"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#CEEDE8" stroke="#008577" stroke-width="1.25"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="29" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="38" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35V62H37Z" fill="#CCEBE6"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35" fill="none" stroke="#008577" stroke-width="2.5"/>
+<circle cx="49" cy="50" r="2.4" fill="#008577"/>
+<circle cx="73" cy="42" r="2.4" fill="#008577"/>
+<circle cx="97" cy="39" r="2.4" fill="#008577"/>
+<path d="M78 39l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(1175.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#E2E5F6"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#CEEDE8" stroke="#008577" stroke-width="1.25"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="29" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="38" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35V62H37Z" fill="#CCEBE6"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35" fill="none" stroke="#008577" stroke-width="2.5"/>
+<circle cx="49" cy="50" r="2.4" fill="#008577"/>
+<circle cx="73" cy="42" r="2.4" fill="#008577"/>
+<circle cx="97" cy="39" r="2.4" fill="#008577"/>
+<path d="M79 41l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(1310.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#E2E5F6"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#CEEDE8" stroke="#008577" stroke-width="1.25"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="29" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="38" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35V62H37Z" fill="#CCEBE6"/>
+<path d="M37 57L49 50L59 53L73 42L86 48L97 39L105 35" fill="none" stroke="#008577" stroke-width="2.5"/>
+<circle cx="49" cy="50" r="2.4" fill="#008577"/>
+<circle cx="73" cy="42" r="2.4" fill="#008577"/>
+<circle cx="97" cy="39" r="2.4" fill="#008577"/>
+<path d="M12 24l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(1445.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#DADCFF" stroke="#4346DB" stroke-width="1.25"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#DEEBEF"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="36" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="27" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<rect x="37" y="52" width="8.4" height="10" rx="1.4" fill="#A6ADFC"/>
+<rect x="48.8" y="45" width="8.4" height="17" rx="1.4" fill="#595BF1"/>
+<rect x="60.6" y="50" width="8.4" height="12" rx="1.4" fill="#A6ADFC"/>
+<rect x="72.4" y="38" width="8.4" height="24" rx="1.4" fill="#595BF1"/>
+<rect x="84.2" y="43" width="8.4" height="19" rx="1.4" fill="#A6ADFC"/>
+<rect x="96" y="34" width="8.4" height="28" rx="1.4" fill="#595BF1"/>
+<path d="M12 22l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+<g transform="translate(1580.5 191)">
+<rect x="0" y="0" width="119" height="77" rx="7" fill="#FAFBFF" stroke="#93A1BA" stroke-width="1.6"/>
+<path d="M1 11H118 M23 11V76" fill="none" stroke="#B6C1D3" stroke-width="1.05"/>
+<circle cx="7" cy="5.8" r="1.35" fill="#7A89A8"/>
+<circle cx="12" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<circle cx="17" cy="5.8" r="1.35" fill="#BCC7DD"/>
+<rect x="48" y="4" width="22" height="3" rx="1.5" fill="#CDD6E7"/>
+<rect x="4" y="16" width="15" height="10" rx="1.8" fill="#DADCFF" stroke="#4346DB" stroke-width="1.25"/>
+<rect x="4" y="30" width="15" height="10" rx="1.8" fill="#DEEBEF"/>
+<rect x="4" y="44" width="15" height="10" rx="1.8" fill="#E4EAF3"/>
+<rect x="29" y="17" width="84" height="53" rx="2.8" fill="#FFFFFF" stroke="#D1D9E7" stroke-width="1"/>
+<rect x="36" y="23" width="36" height="3" rx="1.5" fill="#4D5A79"/>
+<rect x="36" y="29" width="27" height="2" rx="1" fill="#C1CBE0"/>
+<path d="M36 62H106 M36 53H106 M36 44H106" fill="none" stroke="#DBE2EF" stroke-width="0.9"/>
+<rect x="37" y="52" width="8.4" height="10" rx="1.4" fill="#A6ADFC"/>
+<rect x="48.8" y="45" width="8.4" height="17" rx="1.4" fill="#595BF1"/>
+<rect x="60.6" y="50" width="8.4" height="12" rx="1.4" fill="#A6ADFC"/>
+<rect x="72.4" y="38" width="8.4" height="24" rx="1.4" fill="#595BF1"/>
+<rect x="84.2" y="43" width="8.4" height="19" rx="1.4" fill="#A6ADFC"/>
+<rect x="96" y="34" width="8.4" height="28" rx="1.4" fill="#595BF1"/>
+<path d="M49 46l3.2 13.2 2.8-4.3 3.4 4.4 2.7-2.1-3.6-4.1 5-1.3Z" fill="#151B32" stroke="#FFFFFF" stroke-width="1.2"/>
+</g>
+</g>
+<g id="audio-streams" >
+<title>The microphone stays live while Doppio speaks.</title>
+<g id="live-audio-events" >
+<title>The user speaks, interrupts a reply, then answers an approval question.</title>
+<text x="436" y="330" font-size="25" font-weight="700" fill="#006e65" text-anchor="middle" letter-spacing="-0.28">User speaks</text>
+<text x="993" y="330" font-size="25" font-weight="700" fill="#c13d28" text-anchor="middle" letter-spacing="-0.28">User interrupts</text>
+<text x="1489" y="330" font-size="25" font-weight="700" fill="#006e65" text-anchor="middle" letter-spacing="-0.28">User answers</text>
+</g>
+<path d="M357.5 381.97v8.07 M514.78 384.57v2.86 M521.33 384.2v3.59 M527.89 383.32v5.37 M534.44 383.27v5.45 M541 384.13v3.73 M547.55 384.83v2.34 M554.1 384.49v3.02 M560.66 383.54v4.92 M567.21 383.16v5.67 M573.76 383.83v4.35 M580.32 384.71v2.59 M586.87 384.71v2.59 M593.42 383.83v4.35 M599.98 383.16v5.67 M606.53 383.54v4.92 M613.08 384.49v3.02 M619.64 384.83v2.34 M626.19 384.13v3.73 M632.74 383.27v5.45 M639.3 383.32v5.37 M645.85 384.21v3.58 M652.4 384.84v2.32 M658.96 384.43v3.15 M665.51 383.48v5.04 M672.06 383.18v5.64 M678.62 383.9v4.19 M685.17 384.75v2.51 M691.72 384.66v2.68 M698.28 383.75v4.5 M704.83 383.15v5.69 M711.38 383.61v4.78 M717.94 384.55v2.9 M724.49 384.81v2.39 M731.04 384.06v3.88 M737.6 383.24v5.53 M744.15 383.37v5.27 M750.7 384.28v3.43 M757.26 384.85v2.3 M763.81 384.36v3.29 M770.36 383.42v5.16 M776.92 383.21v5.59 M783.47 383.98v4.04 M790.02 384.78v2.44 M796.58 384.61v2.78 M803.13 383.68v4.64 M809.68 383.15v5.7 M816.24 383.68v4.64 M822.79 384.61v2.78 M829.34 384.78v2.44 M835.9 383.98v4.04 M842.45 383.21v5.59 M849 383.42v5.16 M855.56 384.36v3.29 M862.11 384.85v2.3 M868.67 384.28v3.43 M875.22 383.37v5.27 M881.77 383.24v5.53 M888.33 384.06v3.88 M894.88 384.81v2.39 M901.43 384.55v2.91 M907.99 383.22v5.55 M1078.37 384v4 M1084.93 383.26v5.47 M1091.48 383.32v5.37 M1098.03 384.21v3.58 M1104.59 384.84v2.32 M1111.14 384.42v3.15 M1117.69 383.48v5.04 M1124.25 383.18v5.64 M1130.8 383.9v4.19 M1137.35 384.75v2.51 M1143.91 384.66v2.68 M1150.46 383.75v4.5 M1157.01 383.15v5.69 M1163.57 383.61v4.78 M1170.12 384.55v2.9 M1176.67 384.81v2.39 M1183.23 384.06v3.88 M1189.78 383.24v5.53 M1196.33 383.37v5.27 M1202.89 384.28v3.43 M1209.44 384.85v2.3 M1216 384.36v3.29 M1222.55 383.42v5.16 M1229.1 383.21v5.59 M1235.66 383.98v4.04 M1242.21 384.78v2.44 M1248.76 384.61v2.78 M1255.32 383.68v4.64 M1261.87 383.15v5.7 M1268.42 383.68v4.64 M1274.98 384.61v2.78 M1281.53 384.78v2.44 M1288.08 383.98v4.04 M1294.64 383.21v5.59 M1301.19 383.42v5.16 M1307.74 384.36v3.29 M1314.3 384.85v2.3 M1320.85 384.28v3.43 M1327.4 383.37v5.27 M1333.96 383.24v5.53 M1340.51 384.06v3.88 M1347.06 384.81v2.39 M1353.62 384.55v2.9 M1360.17 383.61v4.78 M1366.72 383.15v5.69 M1373.28 383.75v4.5 M1379.83 384.66v2.68 M1386.38 384.73v2.54 M1392.94 383.2v5.6 M1576.43 382.86v6.28 M1582.99 383.9v4.2 M1589.54 384.75v2.51 M1596.09 384.66v2.68 M1602.65 383.75v4.5 M1609.2 383.15v5.69 M1615.75 383.61v4.78 M1622.31 384.55v2.9 M1628.86 384.81v2.39 M1635.41 384.06v3.88 M1641.97 383.24v5.53 M1648.52 383.37v5.27 M1655.07 384.28v3.43 M1661.63 384.85v2.3 M1668.18 384.36v3.29 M1674.73 383.42v5.16 M1681.29 383.21v5.59 M1687.84 383.98v4.04 M1694.39 384.78v2.44 M1700.95 384.61v2.78 M1707.5 383.68v4.64" fill="none" stroke="#76BDB6" stroke-width="3.65"/>
+<path d="M364.05 377.99v16.02 M370.61 374.03v23.95 M377.16 371.49v29.01 M383.71 371.3v29.4 M390.27 360.11v51.77 M396.82 365.05v41.91 M403.37 372.84v26.32 M409.93 370.75v30.5 M416.48 375.51v20.98 M423.03 370.37v31.27 M429.59 357.16v57.67 M436.14 369.82v32.36 M442.69 372.74v26.51 M449.25 368.44v35.11 M455.8 367.62v36.76 M462.35 367.67v36.66 M468.91 376.5v19 M475.46 376.18v19.65 M482.01 362.63v46.74 M488.57 369.73v32.55 M495.12 372.27v27.47 M501.67 374.17v23.65 M508.23 382.71v6.59 M914.54 378.82v14.35 M921.09 374.18v23.63 M927.65 364.01v43.97 M934.2 363.06v45.88 M940.75 368.16v35.68 M947.31 367.15v37.69 M953.86 370.24v31.52 M960.41 363.4v45.21 M966.97 367.49v37.01 M973.52 376.38v19.23 M980.07 368.62v34.77 M986.63 365.52v40.95 M993.18 366.83v38.35 M999.73 359.77v52.46 M1006.29 369.99v32.01 M1012.84 370.49v31.03 M1019.39 367.99v36.02 M1025.95 372.48v27.03 M1032.5 370.97v30.06 M1039.05 372.43v27.14 M1045.61 372.64v26.73 M1052.16 359.65v52.71 M1058.71 368.55v34.89 M1065.27 373.37v25.25 M1071.82 380.68v10.64 M1399.49 378.43v15.13 M1406.04 370.03v31.94 M1412.6 368.78v34.44 M1419.15 373.87v24.26 M1425.7 365.96v40.08 M1432.26 369.45v33.09 M1438.81 370.6v30.81 M1445.36 364.29v43.41 M1451.92 372.07v27.86 M1458.47 370.6v30.8 M1465.02 361.1v49.8 M1471.58 367.6v36.8 M1478.13 371.64v28.72 M1484.68 375.47v21.05 M1491.24 373.08v25.84 M1497.79 356.16v59.68 M1504.34 365.89v40.22 M1510.9 377.17v17.66 M1517.45 374.1v23.8 M1524 372.93v26.14 M1530.56 368.7v34.61 M1537.11 365.59v40.82 M1543.67 371.74v28.52 M1550.22 365.6v40.81 M1556.77 369.46v33.08 M1563.33 372.61v26.77 M1569.88 377.08v17.83" fill="none" stroke="#00897F" stroke-width="3.9"/>
+<path d="M357.5 476.04v1.92 M364.05 476.04v1.92 M370.61 476.04v1.92 M377.16 476.04v1.92 M383.71 476.04v1.92 M390.27 476.04v1.92 M396.82 476.04v1.92 M403.37 476.04v1.92 M409.93 476.04v1.92 M416.48 476.04v1.92 M423.03 476.04v1.92 M429.59 476.04v1.92 M436.14 476.04v1.92 M442.69 476.04v1.92 M449.25 476.04v1.92 M455.8 476.04v1.92 M462.35 476.04v1.92 M468.91 476.04v1.92 M475.46 476.04v1.92 M482.01 476.04v1.92 M488.57 476.04v1.92 M495.12 476.04v1.92 M501.67 476.04v1.92 M508.23 476.04v1.92 M514.78 476.04v1.92 M521.33 476.04v1.92 M527.89 476.04v1.92 M534.44 476.04v1.92 M541 476.04v1.92 M547.55 476.04v1.92 M554.1 476.04v1.92 M560.66 476.04v1.92 M567.21 476.04v1.92 M573.76 476.04v1.92 M580.32 476.04v1.92 M586.87 476.04v1.92 M593.42 476.04v1.92 M599.98 476.04v1.92 M606.53 476.04v1.92 M613.08 476.04v1.92 M940.75 476.04v1.92 M947.31 476.04v1.92 M953.86 476.04v1.92 M960.41 476.04v1.92 M966.97 476.04v1.92 M973.52 476.04v1.92 M980.07 476.04v1.92 M986.63 476.04v1.92 M993.18 476.04v1.92 M999.73 476.04v1.92 M1006.29 476.04v1.92 M1012.84 476.04v1.92 M1019.39 476.04v1.92 M1025.95 476.04v1.92 M1032.5 476.04v1.92 M1039.05 476.04v1.92 M1045.61 476.04v1.92 M1052.16 476.04v1.92 M1058.71 476.04v1.92 M1065.27 476.04v1.92 M1071.82 476.04v1.92 M1078.37 476.04v1.92 M1084.93 476.04v1.92 M1091.48 476.04v1.92 M1098.03 476.04v1.92 M1104.59 476.04v1.92 M1111.14 476.04v1.92 M1117.69 476.04v1.92 M1124.25 476.04v1.92 M1130.8 476.04v1.92 M1137.35 476.04v1.92 M1143.91 476.04v1.92 M1150.46 476.04v1.92 M1157.01 476.04v1.92 M1163.57 476.04v1.92 M1170.12 476.04v1.92 M1176.67 476.04v1.92 M1183.23 476.04v1.92 M1189.78 476.04v1.92 M1196.33 476.04v1.92 M1202.89 476.04v1.92 M1209.44 476.04v1.92 M1216 476.04v1.92 M1425.7 476.04v1.92 M1432.26 476.04v1.92 M1438.81 476.04v1.92 M1445.36 476.04v1.92 M1451.92 476.04v1.92 M1458.47 476.04v1.92 M1465.02 476.04v1.92 M1471.58 476.04v1.92 M1478.13 476.04v1.92 M1484.68 476.04v1.92 M1491.24 476.04v1.92 M1497.79 476.04v1.92 M1504.34 476.04v1.92 M1510.9 476.04v1.92 M1517.45 476.04v1.92 M1524 476.04v1.92 M1530.56 476.04v1.92 M1537.11 476.04v1.92 M1543.67 476.04v1.92 M1550.22 476.04v1.92 M1556.77 476.04v1.92 M1563.33 476.04v1.92 M1569.88 476.04v1.92 M1576.43 476.04v1.92 M1582.99 476.04v1.92 M1589.54 476.04v1.92 M1596.09 476.04v1.92 M1602.65 476.04v1.92 M1609.2 476.04v1.92 M1615.75 476.04v1.92 M1622.31 476.04v1.92 M1628.86 476.04v1.92 M1635.41 476.04v1.92 M1641.97 476.04v1.92 M1648.52 476.04v1.92 M1655.07 476.04v1.92 M1661.63 476.04v1.92 M1668.18 476.04v1.92 M1674.73 476.04v1.92 M1681.29 476.04v1.92 M1687.84 476.04v1.92 M1694.39 476.04v1.92 M1700.95 476.04v1.92 M1707.5 476.04v1.92" fill="none" stroke="#A3A8EA" stroke-width="3.4"/>
+<path d="M619.64 466.97v20.07 M626.19 463.75v26.5 M632.74 465.92v22.16 M639.3 451.73v50.54 M645.85 449.95v54.11 M652.4 458.83v36.35 M658.96 454.59v44.82 M665.51 460.49v33.03 M672.06 457.59v38.82 M678.62 455.65v42.69 M685.17 465.04v23.92 M691.72 464.51v24.99 M698.28 462.81v28.38 M704.83 459.42v35.15 M711.38 448.2v57.6 M717.94 457.17v39.67 M724.49 461.59v30.82 M731.04 453.57v46.86 M737.6 459.19v35.61 M744.15 461.21v31.57 M750.7 463.58v26.83 M757.26 467.15v19.7 M763.81 456.39v41.21 M770.36 454.85v44.29 M776.92 463.74v26.53 M783.47 462.23v29.53 M790.02 465.35v23.29 M796.58 463.53v26.93 M803.13 456.59v40.82 M809.68 460.94v32.11 M816.24 457.23v39.53 M822.79 452.62v48.76 M829.34 459.22v35.55 M835.9 454.81v44.38 M842.45 459.78v34.45 M849 463.72v26.56 M855.56 456.31v41.39 M862.11 461.64v30.72 M868.67 462.03v29.94 M875.22 460.54v32.91 M881.77 465.69v22.62 M888.33 454.61v44.78 M894.88 451.9v50.21 M901.43 462.45v29.1 M907.99 460.27v33.46 M914.54 461.71v30.58 M921.09 456.7v40.6 M927.65 445.38v63.24 M934.2 457.49v39.01 M1222.55 465.9v22.21 M1229.1 460.23v33.55 M1235.66 466.08v21.84 M1242.21 455.14v43.72 M1248.76 448.6v56.8 M1255.32 456.62v40.75 M1261.87 455.56v42.88 M1268.42 462.26v29.48 M1274.98 461.73v30.54 M1281.53 458.07v37.86 M1288.08 466.82v20.37 M1294.64 467.31v19.38 M1301.19 461.17v31.67 M1307.74 459.4v35.2 M1314.3 447.33v59.35 M1320.85 452.02v49.96 M1327.4 464.91v24.17 M1333.96 462.73v28.54 M1340.51 463.16v27.67 M1347.06 457.91v38.17 M1353.62 453.06v47.89 M1360.17 464.96v24.07 M1366.72 462.09v29.82 M1373.28 456.82v40.35 M1379.83 458.18v37.63 M1386.38 453.61v46.79 M1392.94 462.27v29.47 M1399.49 465.24v23.51 M1406.04 453.05v47.9 M1412.6 453.82v46.37 M1419.15 456.29v41.42" fill="none" stroke="#4346EB" stroke-width="3.9"/>
+</g>
+<g id="app-actions" >
+<title>Interrupting a reply cancels unfinished work. An approval request stays open until the Mac checks the answer.</title>
+<path d="M357 569H1708" fill="none" stroke="#B4BFD7" stroke-width="2.1"/>
+<rect x="515" y="546" width="178" height="46" rx="12" fill="#4346EB" stroke="#4346EB" stroke-width="1.6"/>
+<g transform="translate(531 556.5) scale(1.04)">
+<path d="M3 3L10.1 21L12.7 13.4L20.6 10.7Z M13 13.5L21 21.5" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+</g>
+<text x="567" y="577" font-size="23" font-weight="600" fill="#FFFFFF" letter-spacing="-0.22">App action</text>
+<rect x="710" y="546" width="228" height="46" rx="12" fill="#FFE9E3" stroke="#F18772" stroke-width="1.6"/>
+<g transform="translate(733 556.5) scale(1.04)">
+<path d="M5 5L19 19M19 5L5 19" fill="none" stroke="#C13D28" stroke-width="2"/>
+</g>
+<text x="769" y="577" font-size="23" font-weight="600" fill="#C13D28" letter-spacing="-0.22">Step canceled</text>
+<rect x="1160" y="546" width="264" height="46" rx="12" fill="#DBF5F0" stroke="#73C6B9" stroke-width="1.6"/>
+<g transform="translate(1184 556.5) scale(1.04)">
+<path d="M3 5V10H8M3 10A9 9 0 1 1 4 16 M12 7V12L15.5 14" fill="none" stroke="#006E65" stroke-width="2"/>
+</g>
+<text x="1220" y="577" font-size="23" font-weight="600" fill="#006E65" letter-spacing="-0.22">Awaiting approval</text>
+<rect x="1454" y="546" width="253" height="46" rx="12" fill="#008577" stroke="#008577" stroke-width="1.6"/>
+<g transform="translate(1475 556.5) scale(1.04)">
+<path d="M17 17L22 22M19 11a8 8 0 1 1-16 0a8 8 0 1 1 16 0M7.5 11L10 13.5L14.5 8.5" fill="none" stroke="#FFFFFF" stroke-width="2"/>
+</g>
+<text x="1511" y="577" font-size="23" font-weight="600" fill="#FFFFFF" letter-spacing="-0.22">Checking answer</text>
+</g>
+<g id="speech-stops" >
+<title>User speech stops playback in both cases.</title>
+<path d="M938 389V462" fill="none" stroke="#E45236" stroke-width="3" stroke-dasharray="6 7"/>
+<circle cx="938" cy="386" r="7" fill="#E45236" stroke="#FFFFFF" stroke-width="2.3"/>
+<g transform="translate(938 477) scale(1)">
+<circle cx="0" cy="0" r="15" fill="#E45236" stroke="#FFFFFF" stroke-width="3"/>
+<g transform="translate(-10 -10) scale(0.83)">
+<path d="M5 5L19 19M19 5L5 19" fill="none" stroke="#FFFFFF" stroke-width="3"/>
+</g>
+</g>
+<path d="M1424 389V462" fill="none" stroke="#008577" stroke-width="3" stroke-dasharray="6 7"/>
+<circle cx="1424" cy="386" r="7" fill="#008577" stroke="#FFFFFF" stroke-width="2.3"/>
+<g transform="translate(1424 477) scale(1)">
+<circle cx="0" cy="0" r="15" fill="#E45236" stroke="#FFFFFF" stroke-width="3"/>
+<g transform="translate(-10 -10) scale(0.83)">
+<path d="M5 5L19 19M19 5L5 19" fill="none" stroke="#FFFFFF" stroke-width="3"/>
+</g>
+</g>
+</g>
+</g>
+<g id="turn-controller" >
+<title>The session controller coordinates separate API calls. Screen capture and the microphone continue independently.</title>
+<path d="M291 613V678" fill="none" stroke="#008577" stroke-width="3"/>
+<path d="M298.92 666 L291 678 L283.08 666" fill="none" stroke="#008577" stroke-width="3"/>
+<text x="313" y="657" font-size="24" font-weight="500" fill="#006E65">Video + audio</text>
+<g id="context" >
+<title>The controller keeps recent context. After a dispatch receipt it checks for a fresh change in the task window when a visible response is expected.</title>
+<rect x="64" y="690" width="454" height="279" rx="23" fill="#F1FAF8" stroke="#8ECFC6" stroke-width="2"/>
+<g transform="translate(93 717) scale(1.25)">
+<path d="M2 7L12 2L22 7L12 12Z M2 12L12 17L22 12 M2 17L12 22L22 17" fill="none" stroke="#006E65" stroke-width="1.9"/>
+</g>
+<text x="135" y="740" font-size="21" font-weight="700" fill="#006E65" letter-spacing="1.75">PYTHON</text>
+<text x="94" y="793" font-size="37" font-weight="700" fill="#151B32" letter-spacing="-0.95">Session controller</text>
+<g transform="translate(95 826) scale(1.04)">
+<path d="M2 6Q2 4 4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18Z M2 9H22 M6 6.5H6.25M9 6.5H9.25" fill="none" stroke="#006E65" stroke-width="1.9"/>
+</g>
+<text x="132" y="847" font-size="24" font-weight="400" fill="#151B32" letter-spacing="-0.3">Task window and controls</text>
+<g transform="translate(95 870) scale(1.04)">
+<path d="M2 10V14M6 5V19M10 8V16M14 2V22M18 7V17M22 10V14" fill="none" stroke="#006E65" stroke-width="1.9"/>
+</g>
+<text x="132" y="891" font-size="24" font-weight="400" fill="#151B32" letter-spacing="-0.3">Turn detection and Qwen3-ASR</text>
+<g transform="translate(95 914) scale(1.04)">
+<path d="M17 17L22 22M19 11a8 8 0 1 1-16 0a8 8 0 1 1 16 0M7.5 11L10 13.5L14.5 8.5" fill="none" stroke="#006E65" stroke-width="1.9"/>
+</g>
+<text x="132" y="935" font-size="24" font-weight="400" fill="#151B32" letter-spacing="-0.3">Checks for changes after input</text>
+</g>
+<g id="decision-model" >
+<title>System 1 identifies intent, selects the task window and can choose a unique control directly. It reviews actions and replies.</title>
+<rect x="645" y="690" width="450" height="279" rx="23" fill="#F0F1FF" stroke="#A6ABF6" stroke-width="2"/>
+<g transform="translate(674 717) scale(1.25)">
+<path d="M13.5 2L3 14H10.5L9.5 22L21 9H13Z" fill="none" stroke="#4346DB" stroke-width="1.9"/>
+</g>
+<text x="716" y="740" font-size="21" font-weight="700" fill="#4346DB" letter-spacing="1.75">SYSTEM 1  ·  Jev 1.14 or GS1</text>
+<text x="675" y="793" font-size="37" font-weight="700" fill="#151B32" letter-spacing="-0.95">Decision model</text>
+<text x="675" y="841" font-size="25" font-weight="400" fill="#151B32">Identifies intent, selects the</text>
+<text x="675" y="874" font-size="25" font-weight="400" fill="#151B32">task window and can choose</text>
+<text x="675" y="907" font-size="25" font-weight="400" fill="#151B32">a control directly. Reviews</text>
+<text x="675" y="940" font-size="25" font-weight="400" fill="#151B32">actions and replies for safety.</text>
+</g>
+<g id="reasoning-model" >
+<title>System 2 proposes steps and replies. It can resolve an uncertain or disputed choice using only the allowed options.</title>
+<rect x="1290" y="690" width="446" height="279" rx="23" fill="#F7F3FF" stroke="#C6B2EB" stroke-width="2"/>
+<g transform="translate(1319 717) scale(1.25)">
+<path d="M6 5H14M17.5 8.5V15.5M14 19H9.5M3 2H8V7H3Z M20.5 5a3 3 0 1 1-6 0a3 3 0 1 1 6 0M20.5 19a3 3 0 1 1-6 0a3 3 0 1 1 6 0M9.5 19H2M5 16L2 19L5 22" fill="none" stroke="#6535A6" stroke-width="1.9"/>
+</g>
+<text x="1361" y="740" font-size="21" font-weight="700" fill="#6535A6" letter-spacing="1.75">SYSTEM 2  ·  GPT-6.1 Terra</text>
+<text x="1320" y="793" font-size="37" font-weight="700" fill="#151B32" letter-spacing="-0.95">Reasoning model</text>
+<text x="1320" y="841" font-size="25" font-weight="400" fill="#151B32">Uses the screen and recent</text>
+<text x="1320" y="874" font-size="25" font-weight="400" fill="#151B32">results to plan steps, draft</text>
+<text x="1320" y="907" font-size="25" font-weight="400" fill="#151B32">replies and resolve uncertain</text>
+<text x="1320" y="940" font-size="25" font-weight="400" fill="#151B32">or disputed choices.</text>
+</g>
+<g id="model-routing" >
+<title>The controller calls System 2 when a plan or a decision is needed. Direct actions can skip planning.</title>
+<path d="M530 831H632" fill="none" stroke="#006E65" stroke-width="3"/>
+<path d="M620 823.08 L632 831 L620 838.92" fill="none" stroke="#006E65" stroke-width="3"/>
+<text x="581" y="812" font-size="22" font-weight="500" fill="#006E65" text-anchor="middle" letter-spacing="-0.15">Context</text>
+<path d="M1107 778H1277" fill="none" stroke="#4346DB" stroke-width="3"/>
+<path d="M1265 770.08 L1277 778 L1265 785.92" fill="none" stroke="#4346DB" stroke-width="3"/>
+<text x="1192" y="758" font-size="22" font-weight="500" fill="#3738B9" text-anchor="middle" letter-spacing="-0.3">Plan or resolve</text>
+<path d="M1277 895H1107" fill="none" stroke="#7945B9" stroke-width="3"/>
+<path d="M1119 902.92 L1107 895 L1119 887.08" fill="none" stroke="#7945B9" stroke-width="3"/>
+<text x="1192" y="875" font-size="22" font-weight="500" fill="#6535A6" text-anchor="middle" letter-spacing="-0.3">Plan or decision</text>
+</g>
+<g id="parallel-outputs" >
+<title>Speech and app actions can run in parallel.</title>
+<path d="M870 969V1144" fill="none" stroke="#4346DB" stroke-width="3.1"/>
+<path d="M870 1144H666" fill="none" stroke="#4346DB" stroke-width="3"/>
+<path d="M678 1151.92 L666 1144 L678 1136.08" fill="none" stroke="#4346DB" stroke-width="3"/>
+<path d="M870 1144H1098" fill="none" stroke="#4346DB" stroke-width="3"/>
+<path d="M1086 1136.08 L1098 1144 L1086 1151.92" fill="none" stroke="#4346DB" stroke-width="3"/>
+<circle cx="870" cy="1144" r="6.5" fill="#4346DB"/>
+<text x="765" y="1123" font-size="24" font-weight="500" fill="#3738B9" text-anchor="middle" letter-spacing="-0.3">Action request</text>
+<text x="986" y="1123" font-size="24" font-weight="500" fill="#3738B9" text-anchor="middle" letter-spacing="-0.3">Reviewed reply</text>
+<g id="native-gate" >
+<title>Only the Mac sends input. It checks a spoken or typed answer against the pending action. A dispatch receipt reports local input or readback.</title>
+<rect x="64" y="1061" width="590" height="164" rx="22" fill="#FFFFFF" stroke="#B9C4D7" stroke-width="2"/>
+<g transform="translate(93 1089) scale(1.67)">
+<path d="M12 2Q17 5 21 5V11Q21 18 12 22Q3 18 3 11V5Q7 5 12 2Z M8 12L11 15L16 9.5" fill="none" stroke="#4346DB" stroke-width="1.9"/>
+</g>
+<text x="153" y="1121" font-size="32" font-weight="700" fill="#151B32" letter-spacing="-0.65">Mac permission gate</text>
+<text x="95" y="1164" font-size="24" font-weight="400" fill="#495674">Only the Mac sends input. It checks the</text>
+<text x="95" y="1197" font-size="24" font-weight="400" fill="#495674">window, scope and consent first.</text>
+<path d="M96 970V1049" fill="none" stroke="#008577" stroke-width="3"/>
+<path d="M103.92 1037 L96 1049 L88.08 1037" fill="none" stroke="#008577" stroke-width="3"/>
+<text x="117" y="1023" font-size="23" font-weight="500" fill="#006E65">Spoken answer</text>
+<path d="M314 1061V981" fill="none" stroke="#006E65" stroke-width="3"/>
+<path d="M306.08 993 L314 981 L321.92 993" fill="none" stroke="#006E65" stroke-width="3"/>
+<text x="335" y="1023" font-size="23" font-weight="500" fill="#006E65">Dispatch receipt</text>
+</g>
+<g id="speech-output" >
+<title>The Mac can show captions while Qwen3-TTS synthesizes and plays the reply.</title>
+<rect x="1110" y="1061" width="626" height="164" rx="22" fill="#FFFFFF" stroke="#B9C4D7" stroke-width="2"/>
+<g transform="translate(1141 1089) scale(1.67)">
+<path d="M2 9H6L11 5V19L6 15H2Z M15 8a6 6 0 0 1 0 8 M18 5a10 10 0 0 1 0 14" fill="none" stroke="#4346DB" stroke-width="1.9"/>
+</g>
+<text x="1200" y="1121" font-size="32" font-weight="700" fill="#151B32" letter-spacing="-0.65">Speech and captions</text>
+<text x="1141" y="1164" font-size="24" font-weight="400" fill="#495674">Qwen3-TTS speaks while Doppio listens.</text>
+<text x="1141" y="1197" font-size="24" font-weight="400" fill="#495674">Captions show the same reply.</text>
+</g>
+</g>
+</g>
+</svg>

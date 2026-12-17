@@ -1,0 +1,85 @@
+# Mac companion
+
+The floating AppKit panel hosts SwiftUI controls, a task window badge and an animated companion. The same silhouette appears in the menu bar and app icon.
+
+| State | Native render | Interaction |
+|---|---|---|
+| Idle | ![Control computer](assets/idle.png) | Type and press Return, or click the microphone |
+| Paused | ![Paused with a microphone button](assets/paused.png) | Submit a task or choose **Resume Doppio** in the menu bar to share again. Click the microphone to share and speak. |
+| Expanded voice | ![Talk or type with a shared window indicator](assets/voice.png) | Click the waveform to turn off the microphone. The square cancels the current task and leaves sharing active. |
+| Compact | ![Listening with a shared window indicator](assets/compact.png) | Click the avatar or label to expand. The black badge shows which window Doppio is sharing. |
+
+The bar adapts to light and dark appearance. Permission requests, errors and confirmation questions remain visible when needed. The examples show the native views with an illustrative microphone level.
+
+## Setup and settings
+
+Use a test account and a non-sensitive window for onboarding. Do not use Doppio to enter a password or grant elevated system access.
+
+On launch, Doppio checks **Accessibility** and **Screen & System Audio Recording**. If either is missing, the setup window shows both. Each switch opens the corresponding macOS permission flow. In **System Settings → Privacy & Security**, turn on Doppio and authenticate with macOS if prompted. The switches reflect the system’s decision. If a change does not appear, quit and reopen the [current build](deployment.md#permission-identity-during-development).
+
+**Continue** becomes available when both grants are present. Until then you can quit. The bar, dashboard and service stay unavailable during initial setup, including for keyboard input. Click **Continue** to finish setup. Doppio automatically starts one desktop session on launch once it has a permitted window and a ready service. It waits while System Settings is in front. If macOS reports a missing grant during use, Doppio pauses, hides the controls and returns to setup. Restoring permission does not resume a session.
+
+Click the Doppio icon in the macOS menu bar and choose **Settings…**. You can also use the Dock menu or press Command–Comma while Doppio has focus. The window follows macOS light and dark appearance and opens on **General**. During mandatory setup, **Settings…** is disabled and **Show Doppio** brings the permissions window forward.
+
+| Sidebar tab | Controls |
+|---|---|
+| General | **Speak** starts on and remembers your choice. Click the microphone in the bar to start listening. The **Microphone** row shows the current connection. Submitting text from an idle or paused bar leaves the microphone off. This tab also shows sound devices, keyboard shortcuts, focus preference and, while listening, recognized speech. |
+| Desktop | See the automatic task window. Choose routine control, assisted commands, proactive hints and action speed. Inspect active on-screen marks. |
+| Avatar | Preview expressions, choose a character or import a design. |
+| Models | Edit instructions and model speed, inspect service destinations and reveal the configuration file. |
+| Permissions | Review the two required grants and the optional microphone permission. |
+
+## Keyboard input
+
+Click the field to give the floating panel keyboard focus while the task app stays in front. Return submits the command once composition is complete. Double-click inside a word to select it. Double-click the surrounding glass to fold the active bar.
+
+To test a physical keyboard separately, run `DOPPIO_KEYBOARD_TEST=1 swift test --package-path mac --filter CommandFieldTests.testPhysicalKeyboard`. Click the centered test field, type a few letters and press Return within two minutes. This opens the production bar with isolated capture, activity and audio objects. No controller receives the text. App-targeted automated keystrokes alone cannot verify physical focus.
+
+## Action questions
+
+Routine actions run directly when the live decision and the Mac agree on the target. When confirmation is needed, the bar shows the question and local details. Type an answer and press Return, or speak with the microphone connected. Use the action phrase shown, say “Cancel” or “取消”, or give a different instruction. A question expires in 30 seconds. With **Speak** enabled Doppio reads the question aloud and leaves the details on screen.
+
+## Animated avatar
+
+![Doppio icon](assets/icon.png)
+
+Open **Settings → Avatar** to select Doppio or Night Roast. The selection persists after relaunch. The compact badge displays the current state. The expanded bar also shows the avatar during work, speech and an approval request.
+
+![Doppio in the seven states listed below](assets/expressions.png)
+
+| State | Visual cue and signal |
+|---|---|
+| Ready | Subtle hover, gaze and occasional blink |
+| Listening | Raised ears and a curious tilt respond to microphone level |
+| Thinking | Raised gaze and a sideways tilt while the controller considers the next step |
+| Working | A downward glance and alternating ear movement during desktop actions |
+| Speaking | Mouth opening follows the current playback level. An interruption or the last completed audio buffer ends this state. |
+| Waiting for confirmation | One ear raised and head tilted while an action question is pending. This pose takes visual precedence over speech. |
+| Paused | Still pose with closed eyes |
+
+These poses report state. They grant no permission and cannot issue an action. Animation runs only inside the view. System **Reduce Motion** switches to a distinct still pose for each state. Playback takes priority over a concurrent listening indicator on the mascot. The microphone remains connected in a duplex session until disconnected or paused.
+
+### Custom designs
+
+[Compare Doppio, Night Roast and the user-importable Basil across all seven states](assets/avatars.png).
+
+Select **Settings → Avatar → Import…** and choose [Basil](../skills/create-avatar/assets/basil.json) or another local Doppio JSON design. Import pauses active work. Up to eight custom designs can be stored. The app copies validated drawing data into user preferences, so the source file can move. A confirmed removal deletes this local copy and restores the built-in Doppio. The source file stays intact.
+
+The [create-avatar skill](../skills/create-avatar/SKILL.md) documents the vector schema, movement bindings and SwiftUI preview command. In Codex or Claude Code, point the agent at that file and describe a character. For example, ask it to use `skills/create-avatar/SKILL.md` to create a copper owl with illuminated wing tips and show all seven poses. Import uses only shapes and colors. Unknown fields, external references, invalid geometry, duplicate names and files above 32 KiB are rejected.
+
+## Operator controls
+
+- The bar opens at the top center. Drag and release near an upper corner to snap. The panel floats above ordinary windows and joins Spaces. The independent annotation window ignores mouse events.
+- Submit an instruction with **Return** or **Send**, or click the microphone. Either action resumes a paused session with the current **Desktop** settings. If Doppio is still loading, the bar shows a progress indicator. Click the square to cancel the pending start. Editing the draft or hiding the bar also cancels it.
+- Click the Doppio icon in the macOS menu bar and choose **Pause Doppio** to stop work, sharing and microphone input. The command changes to **Resume Doppio**, which restores window sharing with the microphone off. Doppio leaves any unsent draft in the bar.
+- The menu also offers **Settings…**, **Hide Doppio** or **Show Doppio**, and **Quit Doppio**. Hiding pauses work. Showing the bar leaves it paused. Control–Space also toggles visibility. The Dock menu still offers Settings and Stop. A system input-source shortcut or missing event-monitor permission can intercept global keys.
+- Command–D toggles the microphone in the panel. With listening connected, the avatar opens the expanded field. Double-click the expanded control during a session to fold it. Stop cancels work. Double Escape within one second ends the session. Use the visible controls when keyboard monitoring is unavailable.
+- In both bar layouts, the black [task window](windows.md) badge identifies the shared app and indicates whether Doppio can control it. System audio capture stays off. **Run routine actions** starts on and allows foreground presentation and bounded input. Turning it off selects view-only guidance until you enable it again. **Allow scrolling in other apps** extends routine web scrolling to other apps, up to 12 lines at a time. The extra permission starts off.
+- **Assisted editor commands** allows the restricted app bridges. **Proactive hints** enables occasional guidance on changed scenes. **Speak** enables Qwen output. None of these settings enables the microphone implicitly.
+- Model speed controls reasoning effort. Action speed changes the delay before observing the next ordinary step. Keep focus controls the instruction field after submission.
+
+## Conversation memory
+
+Doppio keeps a short summary, recent requests and actions, and any question awaiting an answer. When you pause, it stops sharing and listening immediately. Before the session deadline, choose **Resume Doppio**, submit a new instruction or click the microphone to pick up the conversation.
+
+The timer keeps running during a pause. If the session ends or reaches its time limit (30 minutes by default), Doppio clears that context automatically. Your saved preferences and custom instructions stay in place.

@@ -1,0 +1,59 @@
+"""Qwen protocol selection and controller-facing speech implementation."""
+
+import asyncio
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
+
+from . import batch
+from .config import Recognition, Synthesis
+from .core.ports import Metric, ShortTurn, Transcript, TurnDetector
+from .providers import realtime
+from .providers.gateway import Models
+from .providers.realtime import asr_session, socket
+
+__all__ = ["QwenVoice", "asr_session", "socket", "recognize", "synthesize"]
+
+
+def synthesize(http, cfg: Synthesis, text: str) -> AsyncGenerator[bytes, None]:
+    if cfg.wire == "batch":
+        return batch.speak(http, cfg, text)
+    return realtime.synthesize(http, batch.voice_for_reply(cfg, text), text)
+
+
+async def recognize(
+    http,
+    cfg: Recognition,
+    queue: asyncio.Queue[bytes],
+    emit: Transcript,
+    detector: TurnDetector | None = None,
+    metric: Metric = lambda name, ms: None,
+    *,
+    short_turn: ShortTurn | None = None,
+) -> None:
+    if cfg.wire == "batch":
+        if detector is None:
+            raise ValueError("Batch recognition requires Silero and VoxTurn")
+        await batch.listen(http, cfg, queue, emit, detector, metric, short_turn=short_turn)
+    else:
+        await realtime.recognize(http, cfg, queue, emit)
+
+
+@dataclass(slots=True)
+class QwenVoice:
+    gateway: Models
+
+    async def recognize(
+        self, queue: asyncio.Queue[bytes], emit: Transcript, *, short_turn: ShortTurn
+    ) -> None:
+        await recognize(
+            self.gateway.pool["asr"],
+            self.gateway.config.asr,
+            queue,
+            emit,
+            self.gateway.detector,
+            self.gateway.metric,
+            short_turn=short_turn,
+        )
+
+    def synthesize(self, text: str) -> AsyncGenerator[bytes, None]:
+        return synthesize(self.gateway.pool["tts"], self.gateway.config.tts, text)

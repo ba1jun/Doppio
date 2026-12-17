@@ -1,0 +1,358 @@
+"""Post-input screen evidence. Race cases adapted from Freefall's tests/test_settle_race.py.
+
+See mac/Resources/Freefall-LICENSE.txt. All frames, decisions and receipts are synthetic.
+"""
+
+import asyncio
+import unittest
+from dataclasses import replace
+from unittest.mock import AsyncMock, Mock
+
+from pydantic import ValidationError
+
+from doppio.adapters.desktop import NativeDesktop
+from doppio.domain.decisions import Rejected
+from doppio.domain.events import MESSAGES, Observation, Receipt
+from doppio.runtime import Session
+from tests.test_backend import config, plan
+
+
+class TimingContract(unittest.TestCase):
+    def test_strict_native_clock(self):
+        for payload, field in (
+            (dict(event="frame", app="test", window="w", image="x", seq=1), "captured_at_ns"),
+            (dict(event="receipt", id="r", result="ok"), "posted_at_ns"),
+        ):
+            record = dict(payload, epoch=1)
+            self.assertIsNone(getattr(MESSAGES.validate_python(record), field))
+            value = 2**53 + 1
+            self.assertEqual(getattr(MESSAGES.validate_python({**record, field: value}), field), value)
+            for invalid in [True, 0, -1, 1.5, "1", 2**63]:
+                with self.subTest(field=field, value=invalid), self.assertRaises(ValidationError):
+                    MESSAGES.validate_python({**record, field: invalid})
+
+
+class SettleRaces(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.policy = AsyncMock()
+        self.policy.config = config()
+        self.policy.metric = Mock()
+        self.policy.select.side_effect = lambda p, *_: p.alternatives[0]
+        self.events = []
+        self.session = Session(self.policy, self.events.append)
+        self.addAsyncCleanup(self.session.close)
+        self.send("control", mode="start", control=True)
+        self.session.settings = replace(self.session.settings, pace=0)
+        self.frame(1, "before", 100)
+
+    def send(self, event, **payload):
+        self.session.accept(dict(event=event, epoch=1, **payload))
+
+    def frame(self, seq, image, captured=None, app="test", window="w"):
+        self.send("frame", seq=seq, image=image, app=app, window=window, captured_at_ns=captured)
+
+    def output(self, event):
+        return [e for e in self.events if e["event"] == event]
+
+    async def drain(self):
+        for _ in range(8):
+            await asyncio.sleep(0)
+
+    async def start(self, first=None, *, more=True):
+        first = first or plan("click", x=0.1, y=0.2)
+        first.more = more
+        self.policy.reason.side_effect = [first, plan()]
+        self.send("say", text="Continue")
+        await self.drain()
+        (action,) = self.output("action")
+        self.token = action["id"]
+
+    def ack(self, posted=200, result="ok"):
+        self.send("receipt", id=self.token, result=result, posted_at_ns=posted)
+
+    async def assert_waiting(self):
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertIn("work", self.session.jobs)
+        self.assertFalse(self.output("error"))
+
+    async def assert_planned_on(self, image):
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 2)
+        self.assertEqual(self.policy.reason.await_args.args[1], image)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertFalse(self.output("error"))
+
+    async def test_changed_frame_beats_receipt_and_needs_no_heartbeat(self):
+        await self.start()
+        self.frame(2, "after", 201)
+        await self.assert_waiting()
+        self.ack()
+        await self.assert_planned_on("after")
+
+    async def test_heartbeats_preserve_the_capture_that_changed(self):
+        await self.start()
+        self.frame(2, "after", 201)
+        for seq in range(3, 40):
+            self.frame(seq, "")
+        self.ack()
+        await self.assert_planned_on("after")
+        self.assertEqual(self.session.frame.captured_at_ns, 201)
+
+    async def test_late_pre_input_equal_time_and_unstamped_frames_never_release(self):
+        await self.start(plan("key", key="enter"))
+        self.ack()
+        await self.assert_waiting()
+        self.frame(2, "stale", 199)
+        self.frame(3, "", 999)
+        self.assertEqual(self.session.frame.captured_at_ns, 199)
+        await self.assert_waiting()
+        self.frame(4, "tie", 200)
+        await self.assert_waiting()
+        self.frame(5, "unknown")
+        await self.assert_waiting()
+        self.frame(6, "after", 201)
+        await self.assert_planned_on("after")
+
+    async def test_intermediate_typing_frame_does_not_cover_the_last_key_up(self):
+        await self.start(plan("type", text="abcdefghij"))
+        self.frame(2, "partial", 150)
+        self.ack()
+        self.frame(3, "")
+        await self.assert_waiting()
+        self.frame(4, "complete", 220)
+        await self.assert_planned_on("complete")
+
+    async def test_legacy_client_uses_arrival_at_receipt_and_a_distinct_change(self):
+        await self.start()
+        self.frame(2, "early")
+        self.ack(None)
+        self.frame(3, "")
+        await self.assert_waiting()
+        self.frame(4, "early")
+        await self.assert_waiting()
+        self.frame(5, "later")
+        await self.assert_planned_on("later")
+
+    async def test_legacy_frame_after_receipt_in_same_loop_tick_counts(self):
+        await self.start()
+        self.ack(None)
+        self.frame(2, "later")
+        await self.assert_planned_on("later")
+
+    async def test_unchanged_or_reverted_view_does_not_count(self):
+        await self.start()
+        self.frame(2, "temporary", 210)
+        self.frame(3, "before", 220)
+        self.ack()
+        await self.assert_waiting()
+        self.frame(4, "after", 230)
+        await self.assert_planned_on("after")
+
+    async def test_duplicate_receipt_cannot_move_input_time_backward(self):
+        await self.start()
+        self.ack()
+        self.ack(101)
+        self.frame(2, "old", 160)
+        await self.assert_waiting()
+        self.frame(3, "new", 250)
+        await self.assert_planned_on("new")
+
+    async def test_post_cannot_precede_the_reviewed_image(self):
+        await self.start()
+        self.frame(2, "after", 250)
+        self.ack(99)
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertIn("Inconsistent", self.output("error")[0]["message"])
+
+    async def test_failed_receipt_overrides_early_change(self):
+        await self.start()
+        self.frame(2, "after", 250)
+        self.ack(result="Declined or expired")
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertFalse(self.session.history)
+        self.assertTrue(self.output("error"))
+
+    async def test_window_switch_and_back_invalidates_ordinary_click(self):
+        await self.start()
+        self.frame(2, "other", 210, window="other")
+        self.frame(3, "after", 230)
+        self.ack()
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertIn("Window changed", self.output("error")[0]["message"])
+
+    async def test_takeover_while_waiting_does_not_resume(self):
+        await self.start()
+        self.ack()
+        await self.assert_waiting()
+        self.send("takeover", serial=1)
+        self.frame(2, "late", 230)
+        await self.drain()
+        self.assertNotIn("work", self.session.jobs)
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertFalse(self.session.desktop.timed_input)
+        self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
+        self.assertFalse(self.output("error"))
+
+    async def test_speech_during_pacing_preserves_uncertainty_and_cancels(self):
+        self.session.settings = replace(self.session.settings, pace=0.55)
+        await self.start()
+        self.frame(2, "after", 230)
+        self.ack()
+        await self.assert_waiting()
+        self.session.heard("start", "")
+        await self.drain()
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertNotIn("work", self.session.jobs)
+        self.assertTrue(self.session.spans[-1]["unconfirmed_operation"])
+        self.assertFalse(self.session.desktop.awaiting_evidence)
+        self.assertNotIn("settle_ms", [c.args[0] for c in self.policy.metric.call_args_list])
+
+    async def test_typed_correction_supersedes_settling(self):
+        await self.start()
+        self.ack()
+        await self.assert_waiting()
+        self.send("say", text="Stop here")
+        await self.drain()
+        self.assertTrue(self.session.spans[-2]["unconfirmed_operation"])
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertFalse(self.session.desktop.awaiting_evidence)
+
+    async def test_new_epoch_drops_timing_and_waiters(self):
+        await self.start()
+        self.ack()
+        await self.assert_waiting()
+        self.session.accept(dict(event="control", epoch=2, mode="start", control=True))
+        self.frame(3, "prior epoch", 300)
+        await self.drain()
+        self.assertIsNone(self.session.frame)
+        self.assertFalse(self.session.desktop.timed_input)
+        self.assertEqual(self.policy.reason.await_count, 1)
+
+    async def test_open_requires_registered_app_and_chrome_requires_changed_pixels(self):
+        await self.start(plan("open", target="excalidraw"))
+        self.ack()
+        self.frame(2, "other app", 210)
+        await self.assert_waiting()
+        self.frame(3, "before", 220, app="com.google.Chrome")
+        await self.assert_waiting()
+        self.frame(4, "canvas", 240, app="com.google.Chrome")
+        await self.assert_planned_on("canvas")
+
+    async def test_application_launch_can_change_windows_but_not_destinations(self):
+        await self.start(plan("open", target="notes"))
+        self.frame(2, "wrong", 240, app="other", window="other")
+        self.ack()
+        await self.assert_waiting()
+        self.frame(3, "notes", 280, app="com.apple.Notes", window="new")
+        await self.assert_planned_on("notes")
+
+    async def test_delegated_move_cannot_use_a_stale_board(self):
+        await self.start(plan("play", directions=["up", "left"], interval_ms=60), more=False)
+        self.ack(None)  # Only the lease has been granted.
+        self.frame(2, "board", 120)
+        await self.drain()
+        self.token = self.output("action")[1]["id"]
+        self.ack()
+        self.frame(3, "old board", 190)
+        await asyncio.sleep(0.09)
+        self.assertEqual(len(self.output("action")), 2)
+        self.frame(4, "new board", 260)
+        await self.drain()
+        self.assertEqual(self.output("action")[2]["seq"], 4)
+
+    async def test_terminal_click_checks_reaction_without_another_decision(self):
+        await self.start(more=False)
+        self.ack()
+        self.frame(2, "before", 230)
+        await self.assert_waiting()
+        self.frame(3, "new", 240)
+        await self.drain()
+        self.assertNotIn("work", self.session.jobs)
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertFalse(self.output("error"))
+
+    async def test_verified_field_focus_needs_live_same_window_but_no_pixel_change(self):
+        self.frame(2, "before", 120, app="com.google.Chrome")
+        await self.start(more=False)
+        self.send("receipt", id=self.token, result="ok", posted_at_ns=200, focus_verified=True)
+        await self.assert_waiting()
+        self.frame(3, "", app="com.google.Chrome")
+        await self.drain()
+        self.assertNotIn("work", self.session.jobs)
+        self.assertFalse(self.output("error"))
+
+    async def test_focus_readback_cannot_confirm_typing_or_another_application(self):
+        for action, app in [
+            ({"op": "type", "text": "test"}, "com.google.Chrome"),
+            ({"op": "click", "button": "left"}, "sample.other"),
+            ({"op": "click", "button": "double"}, "com.google.Chrome"),
+        ]:
+            sent = []
+            desktop = NativeDesktop(
+                lambda _, sent=sent, **data: sent.append(data), Mock(), Mock(), lambda: True
+            )
+            frame = Observation(event="frame", epoch=1, seq=1, app=app, window="a", image="before")
+            desktop.observe(frame)
+            task = asyncio.create_task(desktop.dispatch(action, desktop.frame))
+            await self.drain()
+            desktop.receive(
+                Receipt(
+                    event="receipt",
+                    id=sent[0]["id"],
+                    epoch=1,
+                    result="ok",
+                    posted_at_ns=200,
+                    focus_verified=True,
+                )
+            )
+            await task
+            before = desktop.frame
+            desktop.observe(frame.model_copy(update={"seq": 2, "image": ""}))
+            with self.assertRaises(Rejected):
+                await desktop.settle(before, response_budget=0.01)
+
+    async def test_send_receipt_does_not_wait_for_or_claim_delivery(self):
+        self.frame(2, "draft", 110, app="com.google.Chrome")
+        await self.start(
+            plan("send_visible", x=0.4, y=0.6, recipient="Test", subject="Test"), more=False
+        )
+        self.send("receipt", id=self.token, result="ok", posted_at_ns=200, info="Delivery unknown")
+        await self.drain()
+        self.assertNotIn("work", self.session.jobs)
+        self.assertEqual(self.session.history[-1]["receipt"], "Delivery unknown")
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual(self.policy.reason.await_count, 1)
+
+    async def test_pacing_is_respected_with_an_early_change(self):
+        self.session.settings = replace(self.session.settings, pace=0.07)
+        await self.start()
+        self.frame(2, "after", 240)
+        self.ack()
+        await self.assert_waiting()
+        await asyncio.wait_for(self.session.jobs["work"], 1)
+        await self.assert_planned_on("after")
+        timings = [c.args[1] for c in self.policy.metric.call_args_list if c.args[0] == "settle_ms"]
+        self.assertGreaterEqual(timings[0], 65)
+
+    async def test_timeout_is_bounded_and_never_replays_an_input(self):
+        events = []
+        metric = Mock()
+        desktop = NativeDesktop(lambda event, **kw: events.append(kw), metric, Mock(), lambda: True)
+        desktop.observe(Observation(event="frame", epoch=1, seq=1, app="x", window="a", image="one"))
+        before = desktop.frame
+        pending = asyncio.create_task(desktop.dispatch({"op": "key", "key": "enter"}, before))
+        await asyncio.sleep(0)
+        desktop.receive(
+            Receipt(event="receipt", epoch=1, id=events[0]["id"], result="ok", posted_at_ns=200)
+        )
+        await pending
+        with self.assertRaisesRegex(Rejected, "screen stream stalled"):
+            await desktop.settle(before, response_budget=0.01)
+        metric.assert_any_call("settle_no_frames", 1)
+        metric.assert_any_call("settle_timeout", 1)
+        self.assertFalse(desktop.timed_input)
+        self.assertEqual(len(events), 1)

@@ -1,0 +1,235 @@
+"""Optional operational measurements. Never accept free text or provider content in a record."""
+
+import json
+import math
+import os
+import time
+from collections import deque
+from collections.abc import Callable
+from pathlib import Path
+
+NAMES = frozenset(
+    {
+        "first_delta_ms",
+        "reasoning_ms",
+        "decision_ms",
+        "tts_first_ms",
+        "dispatch_ms",
+        "settle_ms",
+        "settle_timeout",
+        "settle_no_frames",
+        "settle_unchanged",
+        "settle_wrong_view",
+        "typing_view_wait_ms",
+        "typing_view_changed",
+        "input_view_wait_ms",
+        "window_bind_ms",
+        "window_present_ms",
+        "input_view_changed",
+        "speech_voiced_ms",
+        "speech_invalid",
+        "asr_http_ms",
+        "turn_inference_ms",
+        "detector_ready_ms",
+        "turn_commit_ms",
+        "short_turn_ready",
+        "speech_span_ms",
+        "intent_reused",
+        "visible_ms",
+        "stop_ms",
+        "playback_ms",
+        "first_output_ms",
+        "job_error",
+        "cancelled",
+        "frames",
+        "session_start",
+        "session_stop",
+        "speech_onset",
+        "speech_commit",
+        "speech_empty",
+        "interrupted_work",
+        "interrupted_tts",
+        "interrupted_review",
+        "intent_ms",
+        "intent_ignore",
+        "intent_stop",
+        "intent_content",
+        "intent_command",
+        "intent_launch",
+        "intent_navigate",
+        "intent_clarify",
+        "intent_cancel",
+        "pending_answer",
+        "question",
+        "takeover",
+        "view_change",
+        "work_cancelled",
+        "review_ms",
+        "approved_ms",
+        "receipt_ok",
+        "receipt_declined",
+        "receipt_stale",
+        "receipt_failed",
+        "uncertain",
+        "target_abstention",
+        "scope_abstention",
+        "target_deferred",
+        "scope_deferred",
+        "safety_deferred",
+        "semantic_deferred",
+        "evidence_refreshed",
+        "observation_wait",
+        "turn_step_limit",
+        "resolution_timeout",
+        "resolution_provider_error",
+        "resolution_invalid",
+        "invalid_plan",
+        "plan_correction",
+        "direct_launch",
+        "direct_target_abstention",
+        "direct_scope_abstention",
+        "direct_target_missing",
+        "direct_scope_other",
+        "routing_abstention",
+        "direct_launch_fallback",
+        "direct_button",
+        "direct_button_fallback",
+        "intent_abstention",
+        "reasoning_escalation",
+        "routing_to_planner",
+        "decision_unavailable",
+        "reasoning_resolved_ms",
+        "active_service",
+        "available_fields",
+        "insertion_fields",
+        "field_unavailable",
+        "field_focus_navigation",
+        "field_preflight_refresh",
+        "field_focus_recovered",
+        "field_focus_failed",
+        "field_selection",
+        "field_readback_failed",
+        "field_visible_match",
+        "field_unconfirmed",
+        "field_readback_ms",
+        "direct_edit_attempt",
+        "direct_edit_candidate",
+        "direct_edit_dispatch",
+        "direct_edit_fallback",
+        "manual_move",
+        "manual_not_posted",
+        "manual_blocked",
+        "manual_no_board",
+        "manual_unconfirmed",
+        "manual_stalled",
+        "manual_input_ms",
+        "manual_frame_refreshed",
+        "manual_unchanged",
+        "manual_changed",
+        "settle_missing_clock",
+        "settle_early_frame",
+        "focus_verified",
+        "double_click_posted",
+        "word_localized",
+        "selection_nonempty",
+        "style_shortcut_posted",
+        "available_buttons",
+        "available_links",
+        "search_results",
+        "search_controls",
+        "search_link_ms",
+        "search_visual_link",
+        "navigation_refreshed",
+        "navigation_rebound",
+        "navigation_named",
+        "navigation_ready_ms",
+        "navigation_visual_read",
+        "navigation_visual_pending",
+        "navigation_inspect",
+        "navigation_controls_ready",
+        "routine_proposal",
+        "review_proposal",
+        "silent_finish",
+        "in_place_button",
+        "editor_verified_ms",
+        "editor_focus_unavailable",
+        "editor_visual_read",
+        "editor_unconfirmed",
+        "launch_abstention",
+        "matches_abstention",
+        "clarify_abstention",
+        "insertion_scope_abstention",
+        "insertion_readback_abstention",
+        "silent_abstention",
+        "reply_abstention",
+        "safety_abstention",
+        "rejected",
+        "timeout",
+        "listening",
+        "reply",
+        "intent_other",
+        "work_done",
+        "mic_error",
+        "local_audio_exit",
+        "audio_os_error",
+        "tts_error",
+        "proposal_other",
+        *(
+            "proposal_" + op
+            for op in (
+                "search",
+                "open",
+                "press",
+                "click",
+                "scroll",
+                "type",
+                "fill",
+                "insert",
+                "revise",
+                "key",
+                "drag",
+                "canvas_text",
+                "play",
+                "move",
+                "track",
+                "compose",
+                "send",
+                "send_visible",
+            )
+        ),
+    }
+)
+
+
+class Metrics:
+    def __init__(self, output, path="", *, context: Callable[[], tuple[int, int]] | None = None):
+        self.output = output
+        self.path = Path(path).expanduser() if path else None
+        self.recent = deque(maxlen=256)
+        self.context = context
+
+    def __call__(self, name, value=1):
+        if name not in NAMES or type(value) not in (float, int) or not math.isfinite(value):
+            return
+        self.recent.append((name, value))
+        if name.endswith("_ms"):
+            self.output(name, round(value, 2))
+        if not self.path:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if self.path.exists() and self.path.stat().st_size >= 5_000_000:
+                self.path.replace(self.path.with_suffix(".previous.jsonl"))
+            fd = os.open(
+                self.path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
+            )
+            with os.fdopen(fd, "a") as log:
+                record = {"at": int(time.time()), "metric": name, "value": round(value, 2)}
+                if self.context:
+                    epoch, turn = self.context()
+                    if type(epoch) is int and type(turn) is int:
+                        record.update(epoch=epoch, turn=turn, mono_ms=time.monotonic_ns() // 1_000_000)
+                log.write(json.dumps(record) + "\n")
+        except OSError:
+            self.path = None
+            self.output("metrics_unavailable", 0)

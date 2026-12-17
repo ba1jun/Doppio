@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Basil",
+  "layers": [
+    {"part": "fixed", "shape": "ellipse", "bounds": [26, 84, 48, 7], "fill": "#8DB0B5"},
+    {"part": "ear", "shape": "polygon", "points": [[48, 30], [34, 27], [24, 16], [24, 8], [37, 8], [46, 14], [50, 22]], "fill": "#89CC71", "stroke": "#19393B", "width": 3},
+    {"part": "ear", "shape": "polygon", "points": [[50, 31], [55, 19], [65, 11], [77, 11], [75, 21], [65, 29]], "fill": "#CEF67C", "stroke": "#19393B", "width": 3},
+    {"part": "shell", "shape": "rect", "bounds": [13, 27, 74, 56], "radius": 22, "fill": "#E5FFCE", "stroke": "#19393B", "width": 3.5},
+    {"part": "shell", "shape": "rect", "bounds": [20, 35, 60, 37], "radius": 16, "fill": "#1D4445"},
+    {"part": "eye", "shape": "rect", "bounds": [32, 44, 8, 15], "radius": 4, "fill": "#CBFD8D"},
+    {"part": "eye", "shape": "rect", "bounds": [60, 44, 8, 15], "radius": 4, "fill": "#CBFD8D"},
+    {"part": "mouth", "shape": "ellipse", "bounds": [46, 56, 8, 4], "fill": "#F1FFCC"},
+    {"part": "shell", "shape": "ellipse", "bounds": [26, 59, 8, 4], "fill": "#FF9391"},
+    {"part": "shell", "shape": "ellipse", "bounds": [66, 59, 8, 4], "fill": "#FF9391"},
+    {"part": "light", "shape": "rect", "bounds": [44, 75, 12, 4], "radius": 2, "fill": "#269D92"},
+    {"part": "hand", "shape": "ellipse", "bounds": [22, 74, 16, 12], "fill": "#89CC71", "stroke": "#19393B", "width": 2.5},
+    {"part": "hand", "shape": "ellipse", "bounds": [62, 74, 16, 12], "fill": "#89CC71", "stroke": "#19393B", "width": 2.5},
+    {"part": "pointer", "shape": "polygon", "points": [[74, 51], [91, 64], [84, 65], [87, 73], [82, 75], [79, 67], [74, 72]], "fill": "#FBDD79", "stroke": "#19393B", "width": 2, "states": ["working", "review"]},
+    {"part": "light", "shape": "ellipse", "bounds": [76, 10, 6, 6], "fill": "#FBDD79", "stroke": "#19393B", "width": 1.5, "states": ["thinking"]}
+  ]
+}

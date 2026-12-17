@@ -1,0 +1,4 @@
+interface:
+  display_name: "Create a Doppio Avatar"
+  short_description: "Design and preview a custom Doppio companion"
+  default_prompt: "Use $create-avatar to design, test and preview my custom Doppio avatar."

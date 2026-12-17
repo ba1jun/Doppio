@@ -1,0 +1,98 @@
+"""Microphone ingestion and recognition callbacks remain independent of planning."""
+
+import asyncio
+import base64
+import time
+from collections.abc import Callable
+
+from ..core.ports import Emit, Metric, Voice
+from ..domain.decisions import Rejected
+from .intent import IntentCache
+
+
+class VoiceInput:
+    def __init__(
+        self,
+        emit: Emit,
+        metric: Metric,
+        intents: IntentCache,
+        interrupt: Callable[[], None],
+        submit: Callable[[str, str], None],
+        answering: Callable[[], bool] = lambda: False,
+    ):
+        self.emit = emit
+        self.metric = metric
+        self.intents = intents
+        self.interrupt = interrupt
+        self.submit = submit
+        self.answering = answering
+        self.reset()
+
+    def reset(self) -> None:
+        self.queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=120)
+        self.listening = self.busy = self.ignored = False
+        self.started: float | None = None
+
+    def supersede(self) -> None:
+        self.ignored = self.busy
+        self.intents.cancel()
+
+    def enqueue(self, base64_pcm: str) -> None:
+        raw = base64.b64decode(base64_pcm, validate=True)
+        if not raw or len(raw) % 2:
+            raise ValueError("Expected whole PCM16 samples")
+        self.queue.put_nowait(raw)
+
+    async def receive(self, service: Voice) -> None:
+        queue = self.queue
+
+        def forward(kind: str, text: str) -> None:
+            # A replacement session uses a new queue, even if a socket ignores cancellation.
+            if queue is self.queue:
+                self.heard(kind, text)
+
+        def short_turn(text: str) -> bool:
+            return (
+                queue is self.queue
+                and not self.ignored
+                and not self.answering()
+                and self.intents.short_turn(text)
+            )
+
+        await service.recognize(queue, forward, short_turn=short_turn)
+        raise Rejected("Recognition stream ended")
+
+    def heard(self, event: str, text: str) -> None:
+        if event == "ready":
+            self.listening = True
+            self.emit("listening")
+        elif event == "start":
+            self.started = time.monotonic()
+            self.ignored = False
+            self.busy = True
+            self.intents.cancel()
+            self.interrupt()
+            self.emit("status", message="Listening…")
+        elif event == "resume":
+            self.intents.cancel()
+            self.emit("partial", text="")
+        elif self.ignored:
+            if event == "final":
+                self.ignored = self.busy = False
+                self.emit("partial", text="")
+        elif event == "partial":
+            self.emit("partial", text=text[:600])
+            if not self.answering() and text.strip() and len(text) <= 5000:
+                self.intents.prepare(text.strip())
+        elif event == "final":
+            self.busy = False
+            self.emit("partial", text="")
+            if self.started:
+                self.metric("speech_span_ms", (time.monotonic() - self.started) * 1000)
+                self.started = None
+            if text.strip():
+                self.submit(text.strip(), "speech")
+            else:
+                self.metric("speech_empty", 1)
+                self.intents.cancel()
+                self.emit("idle")

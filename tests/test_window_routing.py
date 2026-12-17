@@ -1,0 +1,234 @@
+"""Task window selection and lifecycle. No providers or live host operations."""
+
+import asyncio
+import time
+import unittest
+from unittest.mock import AsyncMock, Mock
+
+from pydantic import ValidationError
+
+from doppio.adapters.desktop import NativeDesktop
+from doppio.core.workflows.windows import WindowRoute
+from doppio.domain.actions import Plan
+from doppio.domain.context import Frame
+from doppio.domain.decisions import MissingTarget, Rejected
+from doppio.domain.events import Observation, Receipt, WindowEntry
+from doppio.runtime import Session
+from tests.test_backend import config, plan
+
+A, B, C = "a" * 16, "b" * 16, "c" * 16
+WINDOWS = (
+    WindowEntry(key=A, name="TextEdit", front=True),
+    WindowEntry(key=B, name="Preview", front=False),
+)
+
+
+def frame(seq=1, key=A, *, foreground=True, windows=WINDOWS):
+    return Observation(
+        event="frame",
+        epoch=1,
+        app="example",
+        window="window-" + key,
+        seq=seq,
+        image="image-" + str(seq),
+        target=key,
+        foreground=foreground,
+        windows=list(windows),
+    )
+
+
+class WindowAdapter(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.emitted = []
+        self.desktop = NativeDesktop(
+            lambda event, **kw: self.emitted.append((event, kw)), Mock(), Mock(), lambda: True
+        )
+        self.desktop.observe(frame())
+
+    async def request(self, present=False):
+        task = asyncio.create_task(self.desktop.target_window(B, present=present))
+        await asyncio.sleep(0)
+        self.assertEqual(self.emitted[0][0], "target_window")
+        action = self.emitted[0][1]
+        self.assertEqual(
+            (action["key"], action["present"], action["seq"]), (B, present, self.desktop.frame.seq)
+        )
+        return task, action["id"]
+
+    def receipt(self, token, result="ok"):
+        self.desktop.receive(Receipt(event="receipt", epoch=1, id=token, result=result))
+
+    async def test_both_receipt_and_exact_window_image_required_in_either_order(self):
+        task, token = await self.request()
+        self.desktop.observe(frame(2, B, foreground=False))
+        self.receipt("stale")
+        await asyncio.sleep(0)
+        self.assertFalse(task.done())
+        self.receipt(token)
+        self.assertEqual((await task).target, B)
+        self.assertFalse(self.desktop.frame.foreground)
+        self.emitted.clear()
+        back, token = await self.request(True)
+        self.receipt(token)
+        self.desktop.observe(frame(3, B, foreground=False))
+        await asyncio.sleep(0)
+        self.assertFalse(back.done())
+        self.desktop.observe(
+            frame(
+                4,
+                B,
+                windows=(
+                    WINDOWS[0].model_copy(update={"front": False}),
+                    WINDOWS[1].model_copy(update={"front": True}),
+                ),
+            )
+        )
+        self.assertTrue((await back).foreground)
+
+    async def test_wrong_window_after_switch_is_never_reused(self):
+        task, token = await self.request()
+        self.receipt(token)
+        self.desktop.observe(frame(2, C))
+        with self.assertRaises(MissingTarget):
+            await task
+        self.assertFalse(self.desktop.pending)
+
+    async def test_expiry_revocation_and_unknown_target(self):
+        with self.assertRaises(MissingTarget):
+            await self.desktop.target_window(C, present=True)
+        self.assertFalse(self.emitted)
+        task, token = await self.request()
+        self.desktop.revoke()
+        self.receipt(token)
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertFalse(self.desktop.pending)
+
+    async def test_background_rejects_raw_input_and_unlisted_controls(self):
+        self.desktop.observe(frame(2, B, foreground=False))
+        for data in [
+            {"op": "type"},
+            {"op": "canvas_text"},
+            {"op": "click"},
+            {"op": "key"},
+            {"op": "send"},
+            {"op": "open"},
+            {"op": "press", "id": A},
+        ]:
+            with self.assertRaises(Rejected):
+                await self.desktop.dispatch(data, self.desktop.frame, routine=True)
+        self.assertFalse(self.emitted)
+
+    def test_current_document_is_a_foreground_reference_even_with_duplicate_apps(self):
+        windows = WINDOWS + (WindowEntry(key=C, name="TextEdit", front=False),)
+        route = WindowRoute.snapshot(self.desktop.frame, windows, C)
+        questions = {}
+        route.include(questions)
+        self.assertIn("this document", questions["distinction"]["criteria"]["front"])
+        self.assertIn("foreground window", questions["window"]["instructions"])
+        self.assertEqual(route.routing_context()["front_choice"], "w0")
+        self.assertEqual(route.routing_context()["last_task_choice"], "w2")
+        self.assertNotIn(C, str(route.routing_context()))
+        self.assertNotIn("w0", route.routing_context()["unique_choices"])
+
+    def test_keys_and_roles_are_bounded(self):
+        for value in ["../path", "A" * 16, None, "x", "a" * 17]:
+            with self.assertRaises(ValidationError):
+                WindowEntry(key=value, name="Preview", front=False)
+        invalid = WINDOWS + (WINDOWS[0],)
+        self.assertIsNone(WindowRoute.snapshot(self.desktop.frame, invalid, None))
+        self.assertIsNone(WindowRoute.snapshot(Frame(1, "id", "a", "", time.monotonic()), WINDOWS, None))
+        route = WindowRoute.snapshot(self.desktop.frame, WINDOWS, B)
+        questions = {}
+        route.include(questions)
+        self.assertNotIn(A, str(questions))
+        self.assertNotIn(B, str(questions))
+        self.assertNotIn(self.desktop.frame.image, str(questions))
+        self.assertIn("last task", questions["window"]["criteria"]["w1"])
+
+
+class WindowSession(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.models = AsyncMock()
+        self.models.config = config()
+        self.models.metric = Mock()
+        self.models.ask.return_value = {
+            "intent": "command",
+            "routing": "general",
+            "window": "w1",
+            "visibility": "inspect",
+        }
+        self.models.reason.return_value = plan()
+        self.models.select.side_effect = lambda p, *_: p.alternatives[0]
+        self.events = []
+        self.session = Session(self.models, self.events.append)
+        self.addAsyncCleanup(self.session.close)
+        self.send("control", mode="start", control=True, continuous=True, apps=["preview"])
+        self.session.accept(frame())
+
+    def send(self, name, **fields):
+        self.session.accept(dict(event=name, epoch=1, **fields))
+
+    def emitted(self, name):
+        return [e for e in self.events if e["event"] == name]
+
+    async def drain(self):
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    async def test_speculation_cannot_raise_and_interruption_retires_selection(self):
+        self.models.ask.return_value["visibility"] = "present"
+        self.session.intents.prepare("Circle the icon in Preview")
+        await asyncio.wait_for(self.session.jobs["intent"], 1)
+        self.assertFalse(self.emitted("target_window"))
+        self.session.submit("Circle the icon in Preview", "speech")
+        await self.drain()
+        (choice,) = self.emitted("target_window")
+        self.assertTrue(choice["present"])
+        self.models.reason.assert_not_called()
+        self.send("takeover", serial=7)
+        self.send("receipt", id=choice["id"], result="ok")
+        self.session.accept(frame(2, B))
+        await self.drain()
+        self.models.reason.assert_not_called()
+        self.assertFalse(self.emitted("action"))
+
+    async def test_only_target_pixels_reach_planning_and_no_background_raw_actions(self):
+        self.send("say", text="Read Preview in the background")
+        await self.drain()
+        (choice,) = self.emitted("target_window")
+        self.assertFalse(choice["present"])
+        self.models.reason.assert_not_called()
+        self.send("receipt", id=choice["id"], result="ok")
+        self.session.accept(frame(2, B, foreground=False))
+        self.send("controls", seq=2, window="window-" + B, items=[])
+        await self.drain()
+        state, image = self.models.reason.await_args.args
+        self.assertEqual(image, "image-2")
+        self.assertTrue(state["background"])
+        self.assertFalse(
+            set(state["available_ops"]) & {"open", "type", "click", "press", "overlay", "send_visible"}
+        )
+        self.assertNotIn("windows", state)
+        self.assertEqual(self.session.state.task_window, B)
+        self.assertFalse(self.emitted("action"))
+
+    async def test_identical_app_labels_require_disambiguation(self):
+        self.session.accept(
+            frame(2, windows=WINDOWS + (WindowEntry(key=C, name="Preview", front=False),))
+        )
+        self.models.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "ask"}], "say": "Which window?"}
+        )
+        self.send("say", text="Read Preview")
+        await self.drain()
+        self.assertTrue(self.emitted("question"))
+        self.assertFalse(self.emitted("target_window"))
+        self.assertEqual(self.models.reason.await_args.args[1], "")
+
+    async def test_cancelled_speech_never_changes_window(self):
+        self.models.ask.return_value.update(intent="cancel", visibility="present")
+        self.session.submit("Cancel that", "speech")
+        await self.drain()
+        self.assertFalse(self.emitted("target_window"))
+        self.models.reason.assert_not_called()

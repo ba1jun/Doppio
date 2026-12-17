@@ -1,0 +1,191 @@
+<p align="center">
+  <img src="docs/assets/icon.png" width="84" alt="Doppio">
+</p>
+
+<h1 align="center">Doppio</h1>
+<p align="center"><strong>A full-duplex desktop agent for macOS</strong></p>
+<p align="center">
+  English · <a href="README.zh-CN.md">简体中文</a>
+</p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#configure-the-apis">API setup</a> ·
+  <a href="#voice">Voice</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="#contribute">Contribute &amp; WeChat</a>
+</p>
+
+Doppio listens while it speaks and works in your apps. Ask it to find a control, annotate a window or edit a document. Halfway through a reply, say **“Wait, keep the title. Change only the second paragraph.”** Doppio stops speaking, keeps your correction and checks the current window before continuing.
+
+![Doppio handling an interruption across screen capture, audio, model calls and desktop actions](assets/doppio-architecture.gif)
+
+<p align="center">
+  <a href="assets/doppio-architecture.png">Static diagram</a> ·
+  <a href="docs/architecture.md">System design</a> ·
+  <a href="docs/protocol.md">Session protocol</a>
+</p>
+
+## How it works
+
+The **Swift app** handles capture, playback, overlays and desktop input. The **portable Python controller** calls four independent APIs for decisions, reasoning, transcription and speech synthesis. The two processes exchange typed messages over private pipes.
+
+| During a turn | What happens |
+|---|---|
+| Observe | ScreenCaptureKit requests up to 20 frames per second. While the controller acknowledges one frame, the Mac keeps only the newest waiting frame. |
+| Decide | Jev can select a visible control directly. The [desktop controller](docs/backend.md#decision-recovery) gives it up to 1.4 seconds for text or 2.5 seconds with an image. Terra resolves uncertain choices and plans multi-step work. |
+| Act | The Mac checks the window, target and permissions before input. The controller uses fresh screen evidence to decide what to do next. Routine edits can stay silent. |
+| Interrupt | Speech recognition continues during playback. A new utterance cancels pending work and queued audio. The controller ignores late results from the interrupted turn. |
+
+## Quick start
+
+**Start with the keyboard.** You need macOS 14+ and access to the reasoning and decision APIs. For a source build, install Xcode 16+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+```sh
+git clone https://github.com/bigai-nlco/Doppio.git
+cd Doppio
+make setup
+open -e .env config/credentials.yaml
+```
+
+`make setup` installs the locked Python dependencies and creates both private files if missing. It preserves existing settings.
+
+<details>
+<summary><strong>Already have the Mac ZIP?</strong> Use the bundled Python service</summary>
+
+Move Doppio to Applications, open it and complete the permission step below. Open **Settings → Models → Config…** to locate `~/Library/Application Support/Doppio/credentials.yaml`. Create `.env` alongside it. Use the same configuration below, then quit and reopen Doppio. The terminal commands on this page run from a source checkout. [Installation and signing](docs/deployment.md)
+
+</details>
+
+### Configure the APIs
+
+Fill in these two lines in your private `.env` file at the repository root. Leave [`.env.example`](.env.example) unchanged.
+
+```dotenv
+DOPPIO_REASONING_KEY=
+DOPPIO_DECISION_KEY=
+```
+
+In `config/credentials.yaml`, check these two sections against your provider’s model IDs and base URLs. Keep the other sections from the [full template](config/credentials.example.yaml), including `asr` and `tts` even when using only the keyboard.
+
+```yaml
+reasoning:
+  model: gpt-6.1-terra
+  base_url: https://api.openai.com/v1
+  key_env: DOPPIO_REASONING_KEY
+  effort: low
+
+decision:
+  model: jev-1.14.0
+  base_url: https://api.typesafe.ai/v1
+  key_env: DOPPIO_DECISION_KEY
+  images: true
+```
+
+`key_env` names the variable in `.env`. Doppio appends `/responses` for Terra and `/systemone` for direct Jev requests. Give it the API base through `/v1`. Restart after configuration changes.
+
+<details>
+<summary>Use a gateway, OpenRouter or a local GS1 decision server</summary>
+
+- **Reasoning gateway** — Set `reasoning.base_url` to the HTTPS base including any path prefix. Use the model alias and key for that gateway. It must support streaming Responses.
+- **OpenRouter** — Set `decision.base_url` to `https://openrouter.ai/api/v1`, `model` to `typesafe/jev-1.14` and `key_env` to `OPENROUTER_API_KEY`. Add that key to `.env`. Doppio uses the `/decisions` route on this host.
+- **Local GS1** — For a compatible text-only server, replace the whole `decision` block. Adjust the port and model alias to your server. Terra can still receive screen images.
+
+```yaml
+decision:
+  model: GS1
+  base_url: http://127.0.0.1:8010/v1
+  images: false
+```
+
+Use `DOPPIO_CONFIG` and `DOPPIO_ENV` to override file locations. See [model services and authentication](docs/models.md).
+
+</details>
+
+### Run your first command
+
+```sh
+make doctor && make run
+```
+
+`make doctor` checks configuration offline. `make run` builds the Mac app on first use. Allow **Accessibility** and **Screen & System Audio Recording**, then click **Continue**. Turn off **Settings → General → Speak** if you have no speech service.
+
+<p align="center">
+  <img src="docs/assets/idle.png" width="252" alt="Type a command or turn on the microphone">
+  <img src="docs/assets/voice.png" width="252" alt="Listening while sharing a Preview window">
+  <img src="docs/assets/compact.png" width="138" alt="Compact companion">
+</p>
+
+Type **“Open Calculator”** and press Return. Then try **“Circle the clear button.”** Doppio can ask for missing details or request a typed or spoken confirmation before a consequential action. For guidance only, turn off **Settings → Desktop → Run routine actions**.
+
+> [!IMPORTANT]
+> Sharing starts automatically after setup. Check the window badge before entering a request. A clear Finder desktop can include desktop icons. Screen content and instructions may reach your providers and incur charges. The microphone starts off. Choose **Pause Doppio** to stop sharing and listening, or press **Escape twice** to end the session. [Privacy and controls](docs/safety.md)
+
+## Voice
+
+Doppio follows the Mac’s input and output devices. The template uses [streaming speech APIs](docs/models.md#alternative-streaming-apis). With request-based Qwen services, local Silero VAD detects when you start talking, and VoxTurn checks whether you’ve finished while Qwen transcribes. Doppio requests speech one phrase at a time so you can interrupt playback.
+
+<details>
+<summary><strong>Configure Qwen3-ASR and Qwen3-TTS over HTTP</strong></summary>
+
+Replace the `asr` and `tts` sections with the following example for two services running on your Mac. Substitute your actual model IDs and base URLs. Doppio appends `/audio/transcriptions` and `/audio/speech`. For authenticated remote services, use HTTPS and set `key_env` in each block to `DOPPIO_ASR_KEY` or `DOPPIO_TTS_KEY` respectively. Put the keys in `.env`.
+
+```yaml
+asr:
+  model: Qwen/Qwen3-ASR-1.7B
+  base_url: http://127.0.0.1:8000/v1
+  wire: batch
+  detector_root: turn
+  language: auto
+  silence_ms: 128
+  prewarm: true
+
+tts:
+  model: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+  base_url: http://127.0.0.1:8001/v1
+  wire: batch
+  voice: Katerina
+  mandarin_voice: Cherry
+  language: auto
+```
+
+The server must provide the named speakers. Change them to match your deployment or use [authorized reference audio](docs/voice.md). Review the [detector setup and VoxTurn’s noncommercial terms](docs/turns.md#voice-reference-and-deployment-boundaries) before installing the local worker.
+
+```sh
+make turns
+make check-turns
+make probe
+```
+
+`make probe` makes live requests to all four services. For the standalone app, use an absolute path to the prepared `turn/` directory in `detector_root`. [Batch setup](docs/turns.md) · [Device checks](docs/hardware.md)
+
+</details>
+
+Restart Doppio, enable **Speak** and click the microphone. Try **“Show your replies as captions.”** While it speaks, say **“Move them to the top left and make them larger.”**
+
+## Roadmap
+
+- [ ] Reduce the delay from the end of speech to the first visible action.
+- [ ] Improve recovery when a page changes, a window moves or an editor changes focus.
+- [ ] Test interruptions across more audio devices, languages and noisy rooms.
+- [ ] Publish reproducible latency measurements and a complete OSWorld 2.1 evaluation.
+- [ ] Distribute signed, notarized macOS builds with a verified upgrade path.
+- [ ] Bring the desktop host to additional platforms using the same controller.
+
+## Contribute
+
+**Help build Doppio.** We welcome pull requests that improve window targeting, test interruptions across devices and languages, add app integrations or measure latency.
+
+Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and JavaScript or `make test-mac` for Swift. For a bug report, include the app version, a reproducible step and what you expected to see. Leave out keys, private screenshots and conversation logs.
+
+[Python controller](docs/backend.md) · [Mac companion](docs/interface.md) · [App integrations](docs/adapters/README.md) · [Benchmarks](benchmark/README.md) · [Create an avatar](skills/create-avatar/SKILL.md)
+
+<p align="center">
+  <strong>Join the Doppio WeChat group</strong><br>
+  Scan to discuss a contribution or find someone to test a change with.<br>
+  <a href="assets/wechat-group.jpg"><img src="assets/wechat-group.jpg" width="300" alt="Scan with WeChat to join the Doppio group"></a>
+</p>
+
+## License
+
+Doppio is available under the [MIT License](LICENSE). See the [Freefall notice](mac/Resources/Freefall-LICENSE.txt) for the adapted code. The optional [VoxTurn model](docs/turns.md#voice-reference-and-deployment-boundaries) has separate noncommercial terms.

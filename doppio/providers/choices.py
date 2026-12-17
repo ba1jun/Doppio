@@ -1,0 +1,96 @@
+"""TypeSafe-compatible Jev and GS1 decisions including batched visual choices."""
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass
+
+from ..config import Decider
+from ..domain.decisions import Rejected, Uncertain, winner
+from .http import JsonProvider, read_json
+from .vision import decision_image
+
+
+class Abstained(Uncertain):
+    """Only finite choice IDs. No probabilities, utterances, images or provider body."""
+
+    def __init__(self, decided: dict[str, str]):
+        super().__init__("Some decisions need reasoning.")
+        self.decided = decided
+
+
+@dataclass(slots=True)
+class Choices(JsonProvider[Decider]):
+    threshold: float
+    visual_timeout: float | None = None
+    escalate_optional: bool = False
+
+    async def ask(self, state: dict, questions: dict, image: str = "", fmt="jpg") -> dict[str, str]:
+        cfg = self.endpoint
+        headers = {}
+        body = {"model": cfg.wire_model, "state": state, "questions": questions}
+        if image and cfg.images:
+            image, fmt = await asyncio.to_thread(decision_image, image)
+            ref = str(uuid.uuid4())
+            headers["TypeSafe-Danger-Zone-Images"] = "true"
+            body["assets"] = {ref: {"type": "image", "format": fmt, "data_base64": image}}
+            body["state"] = {**state, "observation": ref}
+        start = time.monotonic()
+        async with self.post(
+            "decisions" if cfg.openrouter else "systemone",
+            body,
+            headers,
+            deadline_s=self.visual_timeout if "assets" in body else None,
+        ) as response:
+            answers = (await read_json(response)).get("answers")
+        self.metric("decision_ms", (time.monotonic() - start) * 1000)
+        if not isinstance(answers, dict):
+            raise Rejected("Unexpected answer set")
+        if answers.keys() - questions.keys() or (
+            not self.escalate_optional and answers.keys() != questions.keys()
+        ):
+            raise Rejected("Unexpected answer set")
+        selected = {}
+        for key, q in questions.items():
+            criteria = set(q["criteria"])
+            try:
+                selected[key] = winner(answers.get(key), criteria, self.threshold)
+            except Uncertain:
+                if key.startswith("scope_a"):
+                    self.metric("scope_abstention", 1)
+                elif key in {"direct_target", "direct_scope", "routing"}:
+                    self.metric(key + "_abstention", 1)
+                # Optional acceleration alone may abstain. Keep every required
+                # intent, targeting and safety vote at the configured threshold.
+                if self.escalate_optional and (
+                    key in {"routing", "inspect_results"} or key.startswith("scope_a")
+                ):
+                    continue
+                if key == "routing" and criteria == {"launch", "navigate", "general"}:
+                    selected[key] = "general"
+                elif key == "inspect_results" and criteria == {"inspect", "stop"}:
+                    selected[key] = "stop"
+                elif key.startswith("scope_a") and criteria == {"routine", "confirm"}:
+                    selected[key] = "confirm"
+                else:
+                    if key == "pick":
+                        self.metric("target_abstention", 1)
+                    elif key in {"intent", "launch", "matches", "clarify"}:
+                        self.metric(key + "_abstention", 1)
+                    elif key in {"scope", "readback"} and "readback" in questions:
+                        self.metric("insertion_" + key + "_abstention", 1)
+                    elif key == "useful":
+                        self.metric(
+                            "reply_abstention" if state.get("proposed_reply") else "silent_abstention", 1
+                        )
+                    elif key.startswith("check_a"):
+                        self.metric("safety_abstention", 1)
+            except Rejected:
+                if not self.escalate_optional:
+                    raise
+                # One invalid prediction must not erase another question's
+                # explicit refusal. Resolve only the missing choice IDs.
+                self.metric("decision_unavailable", 1)
+        if selected.keys() != questions.keys():
+            raise Abstained(selected)
+        return selected

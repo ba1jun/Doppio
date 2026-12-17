@@ -1,0 +1,955 @@
+"""One committed turn. Policy providers have no input primitive or desktop capability."""
+
+import asyncio
+import time
+from dataclasses import dataclass
+
+from ..domain.actions import (
+    Action,
+    CanvasText,
+    Captions,
+    Click,
+    Fill,
+    Finish,
+    Insert,
+    Open,
+    Overlay,
+    Play,
+    Press,
+    Revise,
+    Round,
+    Scan,
+    Search,
+    Track,
+    TypeText,
+    Wait,
+)
+from ..domain.annotations import resolve_overlay
+from ..domain.capabilities import PARENT_SERVICE, available
+from ..domain.context import Frame
+from ..domain.decisions import (
+    FieldNotPosted,
+    InvalidPlan,
+    MissingTarget,
+    NeedsEvidence,
+    Rejected,
+    Uncertain,
+    UnclearEdit,
+    UnconfirmedInsertion,
+    UnverifiedPointer,
+    UnverifiedReaction,
+    ViewNotPosted,
+)
+from .intent import control_candidate, edit_mark
+from .scope import asks_for_instructions, may_have_more_steps, names_button
+from .shortcuts import DirectChoices
+from .workflows.captions import acknowledge_edit, apply_change
+from .workflows.context import Work
+from .workflows.delegation import anchors, current_board, delegate, manual_move
+from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
+from .workflows.editing import (
+    fields_arrived,
+    focus_empty_field,
+    insertion_complete,
+    refresh_named_entry,
+    verify_named_insertion,
+)
+from .workflows.gestures import score_round
+from .workflows.navigation import (
+    current_press,
+    landing_button,
+    landing_frame,
+    launch_destination,
+    launch_only,
+    needs_follow_up,
+    open_editor,
+    open_result,
+    result_page,
+)
+from .workflows.video import scan
+from .workflows.visual_links import visual_result
+from .workflows.windows import WindowRoute
+
+RECENT_OPERATIONS = 6
+
+
+@dataclass(slots=True)
+class Progress:
+    previous: tuple[str, dict] | None = None
+    repeats: int = 0
+
+    def check(self, image: str, data: dict) -> None:
+        if (
+            data["op"] in {"type", "fill", "insert", "revise"}
+            and self.previous
+            and self.previous[1] == data
+        ):
+            raise Rejected("Text input was already dispatched. Check the field before repeating it.")
+        if self.previous == (image, data):
+            self.repeats += 1
+            if self.repeats >= 2 or data["op"] in ("compose", "clock"):
+                raise Rejected("No visible progress. Inspect before retrying.")
+        else:
+            self.repeats = 0
+        self.previous = (image, data)
+
+
+def verify(action: Action, allowed: set[str], work: Work, frame: Frame | None) -> None:
+    if frame and not frame.foreground and isinstance(action, Overlay):
+        raise MissingTarget("Bring the window forward for annotations.")
+    if action.op not in allowed:
+        raise Rejected("Operation unavailable for this view or mode")
+    if isinstance(action, CanvasText) and (
+        not frame
+        or not frame.foreground
+        or not frame.image
+        or frame.app != "com.google.Chrome"
+        or work.desktop.service != "excalidraw"
+        or not work.settings.continuous
+    ):
+        raise Rejected("The drawing surface changed.")
+    if isinstance(action, Overlay):
+        resolve_overlay(work.state.marks, action)
+    if isinstance(action, Search) and "chrome" not in work.settings.applications:
+        raise Rejected("Chrome is unavailable")
+    if frame and not frame.same_surface(work.desktop.frame):
+        raise Rejected("Surface changed during inference. Please retry.")
+    if isinstance(action, Open) and action.target not in work.settings.applications:
+        raise Rejected("Application unavailable")
+    if isinstance(action, Press) and sum(c["id"] == action.id for c in work.desktop.controls) != 1:
+        raise Rejected("Control changed")
+    if isinstance(action, Revise) and revision_for(work, frame) != {
+        "id": action.id,
+        "before": action.before,
+    }:
+        raise Rejected("The prior insertion is no longer available.")
+    if isinstance(action, (Fill, Insert)):
+        role = "AXEmptyField" if isinstance(action, Fill) else "AXInsertField"
+        if any(
+            sum(c["id"] == entry.id and c["role"] == role for c in work.desktop.controls) != 1
+            for entry in (action.fields if isinstance(action, Fill) else [action])
+        ):
+            raise Rejected("Field changed. No text was dispatched.")
+
+
+def snapshot(work: Work, text: str, source: str, frame: Frame | None, allowed: set[str]) -> dict:
+    state = {
+        "available_ops": sorted(allowed),
+        "microphone_listening": work.ui.listening,
+        "current_request": text,
+        "source": source,
+        "recent_user_spans": list(work.state.spans)[-6:],
+        "preferences": [work.instructions, work.settings.instructions],
+        "memory": work.state.memory,
+        "recent_operations": list(work.state.history)[-RECENT_OPERATIONS:],
+        "marks": list(work.state.marks.values()),
+        "app": frame.app if frame and not frame.desktop else None,
+        "assisted_enabled": work.settings.assisted,
+        "time": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
+    }
+    if frame and frame.desktop:
+        state["empty_desktop"] = True
+        if frame.desktop_unavailable:
+            state["no_screen_image"] = True
+    if (
+        work.settings.continuous
+        and source in {"speech", "typed"}
+        and (allowed & {"open", "click", "key", "type", "press"})
+    ):
+        state["continuous"] = True
+    if "open" in allowed:
+        apps = work.settings.applications
+        state.update(applications=sorted(apps), controls=work.desktop.controls)
+        if "chrome" in apps:
+            state["default_browser"] = "chrome"
+        if work.desktop.service:
+            state["active_service"] = work.desktop.service
+            if (
+                state.get("continuous")
+                and frame
+                and frame.foreground
+                and frame.app == "com.google.Chrome"
+                and "scroll" in allowed
+            ):
+                state["routine_scroll_limit"] = 12
+    if frame and not frame.foreground:
+        state.update(
+            background=True, controls=work.desktop.controls, continuous=work.settings.continuous
+        )
+    if work.state.clarification and source in {"speech", "typed"}:
+        state["pending_question"] = work.state.clarification
+    if work.state.destination and "open" in allowed:
+        state["last_requested_destination"] = work.state.destination
+    if "captions" in allowed:
+        state["assistant_captions"] = work.state.captions.describe()
+        defaults = work.state.captions.reset_style().describe()
+        if state["assistant_captions"] != defaults:
+            state["caption_reset_result"] = defaults
+    return state
+
+
+async def direct_press(work: Work, text: str, source: str) -> bool:
+    original = work.desktop.frame
+    if (
+        not original
+        or not work.desktop.controls
+        or len(text) >= 120
+        or work.state.clarification
+        or work.settings.continuous
+        or original.app == "com.google.Chrome"
+    ):
+        return False
+    allowed = available(original.app, not work.settings.control, work.settings.assisted, source)
+    if "press" not in allowed:
+        return False
+    key = await control_candidate(work.models, text, work.desktop.controls)
+    work.ui.check_current()
+    if not key:
+        return False
+    action = Press(op="press", id=key)
+    verify(action, allowed, work, original)
+    data = action.model_dump()
+    info = await work.desktop.dispatch(data, original)
+    work.state.history.append({"action": data, "receipt": info})
+    if work.desktop.timed_input:
+        await work.desktop.settle(original)
+    return True
+
+
+async def execute(
+    work: Work,
+    text: str,
+    source: str,
+    intent: str,
+    route: WindowRoute | None = None,
+    *,
+    direct: DirectChoices | None = None,
+) -> None:
+    """Route from live intent. Unaddressed and quoted input never enters planning."""
+    try:
+        if route:
+            intent = await route.bind(work, intent)
+        await _execute(work, text, source, intent, direct)
+    except (UnverifiedReaction, MissingTarget) as problem:
+        if (
+            (not work.settings.continuous and not route)
+            or source not in {"speech", "typed"}
+            or intent in {"ignore", "content", "stop", "cancel"}
+            or work.state.delegation
+        ):
+            raise
+        # No resumption of the plan that generated the uncertain effect.
+        # The only permitted response is a reviewed, local follow-up question.
+        work.ui.check_current()
+        verification = "missing_target"
+        if intent in {"up", "down", "left", "right"}:
+            verification = "missing_game"
+        elif route and route.choice == "ask":
+            verification = "ambiguous_window"
+        if isinstance(problem, UnverifiedReaction):
+            verification = "unconfirmed_input"
+            if work.state.spans and work.state.spans[-1]["turn"] == work.ui.turn:
+                work.state.spans[-1]["unconfirmed_operation"] = True
+            if work.state.history:
+                work.state.history[-1]["unconfirmed_operation"] = True
+        await _ask_about_progress(work, text, source, verification)
+
+
+async def _ask_about_progress(work: Work, text: str, source: str, verification: str) -> None:
+    previous = work.state.clarification
+    state = {
+        "source": source,
+        "current_request": text,
+        "available_ops": ["ask"],
+        "verification": verification,
+    }
+    if previous:
+        state["pending_question"] = previous
+    if verification == "unconfirmed_input" and work.state.history:
+        # A click on a search result and a later click in the destination
+        # are distinct effects. Never describe the latter as already attempted.
+        record = work.state.history[-1]
+        if record.get("unconfirmed_operation"):
+            state["attempted_step"] = record.get("stage") or record["action"]["op"]
+    plan = await work.models.reason(state, "", mode="guide", effort=work.settings.effort)
+    work.ui.check_current()
+    if len(plan.alternatives) != 1 or plan.alternatives[0].op != "ask":
+        raise Rejected("Please check what changed before continuing.")
+    question = await work.models.select(plan, state, "")
+    work.ui.check_current()
+    if question.op != "ask":
+        raise Rejected("Please check what changed before continuing.")
+    work.state.ask(text, plan.say, previous)
+    work.ui.reply(plan.say, spoken=work.settings.voice and not work.state.captions.text_only)
+    if work.state.captions.enabled:
+        work.ui.emit("overlay", marks=work.state.caption_reply(plan.say))
+    work.ui.emit("question")
+
+
+async def _execute(
+    work: Work, text: str, source: str, intent: str, direct: DirectChoices | None = None
+) -> None:
+    work.ui.check_current()
+    if intent == "ignore":
+        return
+    if intent == "stop":
+        work.ui.emit("pause", message="Stopped")
+        work.ui.shutdown()
+        return
+    if intent == "cancel":
+        work.state.clarification = None
+        work.state.task_window = None
+        work.state.destination = ""
+        work.state.delegation = ""
+        work.state.memory = ""
+        work.ui.emit("release")
+        return
+    if source != "proactive":
+        work.state.spans.append({"source": source, "text": text, "turn": work.ui.turn})
+    if source in {"speech", "typed"} and intent != "content" and asks_for_instructions(text):
+        work.state.delegation = ""
+        await plan_steps(work, text, source, guide=True)
+        return
+    if intent in ("left", "right", "up", "down"):
+        await manual_move(work, intent, source)
+        return
+    if intent == "content":
+        if not work.state.memory:
+            return
+        source = "content"
+    elif intent not in {"command", "navigate", "clarify", "launch"}:
+        if work.state.caption is not None and not work.state.marks:
+            await acknowledge_edit(work, text, source, intent)
+            return
+        if len(work.state.marks) == 1 and work.state.caption is None:
+            work.ui.overlay(edit_mark(intent, next(iter(work.state.marks.values()))))
+            return
+    if source != "proactive":
+        work.state.delegation = ""
+    guide = not work.settings.control or source == "proactive"
+    if intent == "launch" and may_have_more_steps(text):
+        # A coarse route must not lose a second instruction. Resolve the
+        # destination without pixels, then inspect it for remaining work.
+        intent = "navigate"
+    if (
+        direct
+        and not guide
+        and work.settings.continuous
+        and source in {"typed", "speech"}
+        and not work.state.clarification
+    ):
+        if intent == "launch":
+            if isinstance(direct.action, Open):
+                work.desktop.metric("direct_launch", 1)
+                await launch_destination(work, text, direct.action, direct.frame)
+                return
+            # The shortcut was attempted in the intent call. Never ask the
+            # same questions a second time or upload the current document.
+            work.desktop.metric("direct_launch_fallback", 1)
+            intent = "resolve_launch"
+        elif intent == "command" and isinstance(direct.action, Press):
+            # This vote used only the user's label, never screen coordinates
+            # or pixels. An animation can invalidate the scan while Jev works.
+            # Rebind only to the same document-scoped ID on the newest frame.
+            if direct.frame.app == "com.google.Chrome" and not work.desktop.controls:
+                await work.desktop.visible_controls(budget=0.4)
+                work.ui.check_current()
+            frame = work.desktop.frame
+            if (
+                direct.frame.same_surface(frame)
+                and (direct.frame.same_view(frame) or frame.app == "com.google.Chrome")
+                and frame.foreground
+                and direct.button in work.desktop.controls
+                and sum(
+                    c["role"] == "AXButton" and names_button(text, c["label"])
+                    for c in work.desktop.controls
+                )
+                == 1
+            ):
+                action = direct.action
+                verify(action, available(frame.app, False, work.settings.assisted, source), work, frame)
+                work.ui.check_current()
+                work.desktop.metric("direct_button", 1)
+                work.state.insertion = None
+                info = await work.desktop.dispatch(action.model_dump(), frame, routine=True)
+                work.state.history.append({"action": action.model_dump(), "receipt": info})
+                if work.desktop.timed_input:
+                    await work.desktop.settle(frame)
+                work.state.memory = ""
+                return
+            work.desktop.metric("direct_button_fallback", 1)
+    if (
+        not guide
+        and work.settings.continuous
+        and intent in {"launch", "navigate"}
+        and work.desktop.frame
+        and work.desktop.frame.app == "com.google.Chrome"
+    ):
+        await work.desktop.visible_controls()
+    if intent == "launch" and not guide and source in {"typed", "speech"}:
+        try:
+            if await launch_only(work, text):
+                return
+        except Uncertain:
+            # The fast path has no accepted target. The committed command can
+            # still be resolved by a fresh, independently reviewed plan. Do
+            # not submit a search or allow actions outside the registry here.
+            intent = "resolve_launch"
+        else:
+            intent = "navigate"
+    if not guide and source in {"typed", "speech"} and await direct_press(work, text, source):
+        return
+    await plan_steps(work, text, source, guide, intent=intent)
+
+
+async def plan_steps(work: Work, text: str, source: str, guide: bool, *, intent="command") -> None:
+    proactive = source == "proactive"
+    progress = Progress()
+    opened_views: set[str] = set()
+    navigation_progress = ""
+    activated_labels: list[str] = []
+    refreshed: set[str] = set()
+    reinspected = False
+    corrected_format = False
+    label_posted = False
+    consecutive_waits = 0
+    observed_input: Frame | None = None
+    answered = work.state.clarification if source in {"typed", "speech"} else None
+    for step in range(1 if proactive else work.max_steps):
+        work.ui.check_current()
+        frame = work.desktop.frame
+        if (
+            not guide
+            and frame
+            and (frame.app == "com.google.Chrome" or not frame.foreground)
+            and work.settings.continuous
+            and (step or intent == "command")
+            and source in {"typed", "speech"}
+        ):
+            if navigation_progress in {"opened_result", "activated_button"} or (
+                frame.foreground and not work.desktop.controls and work.desktop.editor
+            ):
+                await work.desktop.visible_controls(budget=1.0)
+            else:
+                await work.desktop.visible_controls()
+            work.ui.check_current()
+            if not frame.same_surface(work.desktop.frame):
+                raise Rejected("Window changed during control discovery.")
+            frame = work.desktop.frame
+        image = frame.image if frame else ""
+        allowed = available(frame.app if frame else None, guide, work.settings.assisted, source)
+        if frame and frame.desktop:
+            allowed &= {"open", "search", "captions", "done", "fail", "ask"}
+        if frame and not frame.foreground:
+            allowed &= {"ask", "wait", "done", "fail", "captions", "press"}
+            if not any(item["role"] == "AXButton" for item in work.desktop.controls):
+                allowed.discard("press")
+        if "chrome" not in work.settings.applications:
+            allowed.discard("search")
+        if "type" in allowed and source in {"speech", "typed"}:
+            if (
+                not label_posted
+                and work.settings.continuous
+                and frame
+                and image
+                and frame.foreground
+                and frame.app == "com.google.Chrome"
+                and work.desktop.service == "excalidraw"
+            ):
+                allowed.add("canvas_text")
+            field_roles = {c["role"] for c in work.desktop.controls}
+            if "AXEmptyField" in field_roles:
+                allowed.add("fill")
+            if "AXInsertField" in field_roles and frame and frame.app == "com.google.Chrome":
+                allowed.add("insert")
+                if not step and intent == "command" and revision_for(work, frame):
+                    allowed.add("revise")
+        state = snapshot(work, text, source, frame, allowed)
+        if (
+            consecutive_waits >= 2
+            and state.get("continuous")
+            and not guide
+            and (work.desktop.editor or allowed.intersection({"fill", "insert"}))
+        ):
+            state["consecutive_waits"] = consecutive_waits
+        # Rolling history cannot tell the planner how far into this turn it is.
+        # Keep short requests and the length of the history unchanged.
+        if step >= RECENT_OPERATIONS and state.get("continuous") and not guide:
+            state["turn_steps_left"] = work.max_steps - step
+        if reinspected:
+            state["reinspected"] = True
+        if navigation_progress:
+            state["navigation_progress"] = navigation_progress
+            if navigation_progress == "activated_button" and activated_labels:
+                state["activated_labels"] = list(activated_labels)
+            if navigation_progress == "opened_result":
+                # The click already happened. Neither loading nor absent AX
+                # labels can authorize another search or launch to verify it.
+                allowed -= {"search", "open"}
+                if any(item["role"] == "AXSearchResult" for item in work.desktop.controls):
+                    allowed &= {"wait", "ask", "fail"}
+                state["available_ops"] = sorted(allowed)
+            navigation_progress = ""
+        if "revise" in allowed:
+            state["revisable"] = revision_for(work, frame)
+        if answered:
+            state["pending_question"] = answered
+        if not step and intent == "clarify":
+            allowed = {"ask"}
+            state = {
+                k: state[k]
+                for k in ("source", "current_request", "memory", "pending_question")
+                if k in state
+            }
+            state.update(available_ops=["ask"], needs_clarification=True)
+            image = ""
+        elif not step and intent in {"navigate", "resolve_launch"} and "open" in allowed:
+            # The launch step is independent of the foreground document. Do
+            # not upload its pixels or controls for an unrelated voice request.
+            allowed &= {"search", "open", "ask", "done"}
+            if intent == "resolve_launch":
+                allowed = {"open", "ask"}
+            state = {
+                k: state[k]
+                for k in (
+                    "source",
+                    "current_request",
+                    "applications",
+                    "continuous",
+                    "preferences",
+                    "pending_question",
+                    "last_requested_destination",
+                    "active_service",
+                )
+                if k in state
+            }
+            state.update(available_ops=sorted(allowed), navigation_only=True)
+            if intent == "resolve_launch":
+                state["resolve_launch"] = True
+            image = ""
+        quick = None
+        if not step and intent == "command" and allowed.intersection({"fill", "insert"}):
+            quick = await direct_edit(work, state)
+            work.ui.check_current()
+        continuation = None
+        phase = state.get("navigation_progress")
+        if phase and not state.get("reinspected"):
+            try:
+                continuation = await landing_button(work, state)
+            except MissingTarget:
+                # The choice had no effect. A disappearing control is a reason
+                # to inspect the latest image with Terra, not a user ambiguity.
+                work.ui.check_current()
+                if not frame or not frame.same_surface(work.desktop.frame) or step + 1 >= work.max_steps:
+                    raise
+                navigation_progress = phase
+                reinspected = True
+                work.desktop.metric("evidence_refreshed", 1)
+                continue
+        if continuation == "stop":
+            work.state.memory = ""
+            return
+        link = None
+        if frame and not guide and state.get("navigation_progress") == "searched":
+            link = await visual_result(work, state, frame)
+            work.ui.check_current()
+            if link:
+                work.desktop.metric("search_visual_link", 1)
+        plan = quick or continuation or link
+        if not plan:
+            try:
+                plan = await work.models.reason(
+                    state, image, mode="guide" if guide else "mac", effort=work.settings.effort
+                )
+            except InvalidPlan:
+                work.ui.check_current()
+                if (
+                    corrected_format
+                    or guide
+                    or not state.get("continuous")
+                    or not image
+                    or not frame
+                    or not frame.same_view(work.desktop.frame)
+                    or time.monotonic() - frame.received >= 6
+                ):
+                    raise
+                # One bounded replacement per turn, before selection. Transport
+                # failures, refusals and dispatched operations never enter here.
+                corrected_format = True
+                work.desktop.metric("plan_correction", 1)
+                async with asyncio.timeout(4):
+                    plan = await work.models.reason(
+                        state | {"correct_plan_format": True}, image, mode="mac", effort="none"
+                    )
+                work.ui.check_current()
+                if not frame.same_view(work.desktop.frame):
+                    raise Rejected("The view changed before the corrected step was ready.") from None
+        work.ui.check_current()
+        if state.get("resolve_launch") and (
+            len(plan.alternatives) != 1
+            or plan.alternatives[0].op not in allowed
+            or plan.more
+            or (isinstance(plan.alternatives[0], Open) and plan.alternatives[0].target == "photobooth")
+        ):
+            raise Rejected("Please specify the app or view to open.")
+        if state.get("navigation_only") and plan.alternatives[0].op == "done":
+            continue
+        if intent == "clarify" and (len(plan.alternatives) != 1 or plan.alternatives[0].op != "ask"):
+            raise Rejected("Please clarify the next step.")
+        if proactive and (not frame or not frame.same_view(work.desktop.frame)):
+            return
+        if (
+            not step
+            and not guide
+            and not reinspected
+            and frame
+            and step + 1 < work.max_steps
+            and fields_arrived(work, state, plan, frame)
+        ):
+            # No proposal has been reviewed, announced or dispatched. Plan from
+            # the new evidence once, without carrying the old point forward.
+            reinspected = True
+            work.desktop.metric("evidence_refreshed", 1)
+            continue
+        if (
+            observed_input
+            and observed_input.same_view(frame)
+            and plan._reasoned
+            and not plan.say
+            and not plan.more
+            and len(plan.alternatives) == 1
+            and plan.alternatives[0].op == "done"
+            and not guide
+            and not proactive
+            and state.get("continuous")
+            and image
+            and frame.same_view(work.desktop.frame)
+        ):
+            # The planner has inspected a fresh post-input image. A silent
+            # terminal step has no speech, authority or further action to vet.
+            work.state.memory = plan.memory
+            work.desktop.metric("silent_finish", 1)
+            return
+        observed_input = None
+        try:
+            action = await work.models.select(
+                plan, state | {"literal_edit": True} if quick is plan else state, image
+            )
+        except NeedsEvidence:
+            # This branch is exclusively pre-dispatch. Never repeat an input
+            # or reuse a selection, authorization or reply from the old view.
+            work.ui.check_current()
+            if not frame or reinspected or step + 1 >= work.max_steps:
+                raise
+            current = work.desktop.frame
+            if not frame.same_surface(current) or frame.same_view(current):
+                raise
+            reinspected = True
+            navigation_progress = state.get("navigation_progress", "")
+            work.desktop.metric("evidence_refreshed", 1)
+            continue
+        except UnverifiedPointer:
+            # No annotation has been shown. On a how-to turn the explanation
+            # can survive a missed pointer, never an explicit safety refusal.
+            if not guide or source not in {"speech", "typed"} or not asks_for_instructions(text):
+                raise
+            work.ui.check_current()
+            allowed = {"ask", "done"}
+            state = {
+                k: state[k]
+                for k in ("source", "app", "current_request", "pending_question")
+                if k in state
+            }
+            state.update(available_ops=sorted(allowed), explanation_only=True)
+            plan = await work.models.reason(state, image, mode="guide", effort=work.settings.effort)
+            work.ui.check_current()
+            if (
+                plan.more
+                or not plan.say
+                or len(plan.alternatives) != 1
+                or plan.alternatives[0].op not in allowed
+            ):
+                raise Rejected("Please clarify the control you want help with.") from None
+            action = await work.models.select(plan, state, image)
+        except UnclearEdit:
+            if quick is not plan:
+                raise
+            work.ui.check_current()
+            work.desktop.metric("direct_edit_fallback", 1)
+            plan = await work.models.reason(state, image, mode="mac", effort=work.settings.effort)
+            work.ui.check_current()
+            action = await work.models.select(plan, state, image)
+        except Uncertain:
+            if "ask" not in allowed or any(a.op == "ask" for a in plan.alternatives):
+                raise
+            # The rejected proposal is never retried. Only a question can
+            # leave this branch, even if a provider returns a different verb.
+            work.ui.check_current()
+            clarification = {
+                k: state[k]
+                for k in ("source", "current_request", "memory", "pending_question")
+                if k in state
+            }
+            clarification.update(available_ops=["ask"], needs_clarification=True)
+            plan = await work.models.reason(clarification, "", mode="guide", effort=work.settings.effort)
+            work.ui.check_current()
+            if len(plan.alternatives) != 1 or plan.alternatives[0].op != "ask":
+                raise Rejected("Please clarify the next step.") from None
+            allowed = {"ask"}
+            action = await work.models.select(plan, clarification, "")
+        work.ui.check_current()
+        if proactive and (not frame or not frame.same_view(work.desktop.frame)):
+            return
+        stage = state.get("navigation_progress")
+        if frame and isinstance(action, Press) and not work.desktop.controls:
+            await work.desktop.visible_controls(budget=0.6)
+            work.ui.check_current()
+        if (
+            frame
+            and isinstance(action, Press)
+            and plan._routine is action
+            and not plan.say
+            and not guide
+        ):
+            frame = await current_press(work, frame, action, state)
+        if (
+            frame
+            and stage in {"searched", "launched", "opened_result", "activated_button"}
+            and isinstance(action, (Click, Press))
+            and (
+                not frame.same_view(work.desktop.frame)
+                or (
+                    isinstance(action, Press)
+                    and not any(c["id"] == action.id for c in work.desktop.controls)
+                )
+            )
+            and stage not in refreshed
+            and step + 1 < work.max_steps
+        ):
+            # Nothing was posted. Re-ground AND re-review once on the new
+            # pixels. Do not carry a point, authorization or reply forward.
+            if not frame.same_surface(work.desktop.frame):
+                raise MissingTarget("The navigation window changed.")
+            refreshed.add(stage)
+            navigation_progress = stage
+            work.desktop.metric("navigation_refreshed", 1)
+            continue
+        if link and plan is link and not frame.same_view(work.desktop.frame):
+            raise MissingTarget("The search result moved before review finished.")
+        if action.op in allowed and isinstance(action, (Fill, Insert, Revise)):
+            await work.desktop.visible_controls()
+            work.ui.check_current()
+        verify(action, allowed, work, frame)
+        if frame and not frame.foreground and isinstance(action, Press) and plan._routine is not action:
+            raise MissingTarget("This control requires a foreground window.")
+        if quick is plan and isinstance(action, (Fill, Insert, Revise)):
+            work.desktop.metric("direct_edit_dispatch", 1)
+        if isinstance(action, Captions):
+            progress.check("", action.model_dump(exclude_none=True))
+        if plan.say:
+            surface = work.state.captions
+            if isinstance(action, Captions):
+                surface = surface.change(action, plan.say)
+            silent = surface.text_only or (isinstance(action, Overlay) and action.silent)
+            work.ui.reply(plan.say, spoken=work.settings.voice and not proactive and not silent)
+        # The approved text and the caption are published in the same event-loop
+        # turn. TTS may lag on a batch API. Never make the display wait for it.
+        if isinstance(action, Captions):
+            apply_change(work, action, plan.say)
+        elif plan.say and work.state.captions.enabled and not proactive:
+            marks = work.state.caption_reply(plan.say)
+            if not isinstance(action, Overlay):
+                work.ui.emit("overlay", marks=marks)
+        if not proactive:
+            work.state.memory = plan.memory
+            if action.op == "ask":
+                work.state.ask(text, plan.say, answered)
+                work.ui.emit("question")
+            else:
+                work.state.clarification = None
+        consecutive_waits = consecutive_waits + 1 if isinstance(action, Wait) else 0
+        match action:
+            case Finish():
+                return
+            case Captions():
+                if plan.more:
+                    continue
+                return
+            case Overlay():
+                work.ui.overlay(action)
+                if guide:
+                    return
+            case Wait():
+                if stage in {"opened_result", "activated_button"}:
+                    navigation_progress = stage
+                await asyncio.sleep(action.ms / 1000)
+            case Play() | Track():
+                if (
+                    isinstance(action, Play)
+                    and not action.autonomous
+                    and plan._routine is action
+                    and frame
+                ):
+                    frame = await current_board(work, frame, anchors(state.get("controls", [])))
+                await delegate(
+                    work, action, frame, routine=work.settings.continuous and plan._routine is action
+                )
+                return
+            case Scan():
+                await scan(
+                    work, action, frame, routine=work.settings.continuous and plan._routine is action
+                )
+                continue
+            case Round():
+                await score_round(work, action, frame)
+                return
+            case _:
+                routine = work.settings.continuous and plan._routine is action
+                if isinstance(action, CanvasText):
+                    if not routine or label_posted:
+                        raise Rejected("Unverified drawing label.")
+                    label_posted = True
+                check_remaining = (
+                    routine
+                    and isinstance(action, Open)
+                    and not step
+                    and not state.get("resolve_launch")
+                    and not plan.more
+                )
+                if isinstance(action, Open) and action.target in PARENT_SERVICE:
+                    if not routine or not frame:
+                        raise MissingTarget("Please open the requested page first.")
+                    if action.target in opened_views:
+                        raise MissingTarget("Please check the existing editor before opening another.")
+                    await open_editor(work, text, action, frame)
+                    opened_views.add(action.target)
+                    if check_remaining:
+                        plan.more = await needs_follow_up(work, text, action)
+                    if plan.more:
+                        navigation_progress = "opened_editor"
+                        continue
+                    return
+                data = action.model_dump()
+                progress.check(frame.image if frame else "", data)
+                work.state.insertion = None
+                try:
+                    try:
+                        if routine:
+                            info = await work.desktop.dispatch(data, frame, routine=True)
+                        else:
+                            info = await work.desktop.dispatch(data, frame)
+                    except ViewNotPosted as refused:
+                        work.ui.check_current()
+                        if (
+                            not routine
+                            or not frame
+                            or plan.say
+                            or step + 1 >= work.max_steps
+                            or not isinstance(action, (Fill, Insert))
+                        ):
+                            raise
+                        if isinstance(refused, FieldNotPosted) and isinstance(action, Fill):
+                            if plan.more or step + 2 >= work.max_steps:
+                                raise
+                            await focus_empty_field(work, state, action, frame)
+                            return
+                        frame = await refresh_named_entry(work, state, action, frame, more=plan.more)
+                        info = await work.desktop.dispatch(data, frame, routine=True)
+                except UnconfirmedInsertion as pending:
+                    # The writer has already posted all input. This branch is
+                    # terminal, even if the proposed plan had additional steps.
+                    if not routine or not isinstance(action, Insert) or not frame:
+                        raise
+                    record = {"action": data, "receipt": "Text attempted. Do not repeat."}
+                    work.state.history.append(record)
+                    if not plan.more and await verify_named_insertion(
+                        work, state, action, frame, pending
+                    ):
+                        record["receipt"] = "Inserted text verified on screen. Nothing submitted."
+                        work.desktop.metric("field_visible_match", 1)
+                        work.ui.emit("status", message="Text verified on screen")
+                        return
+                    work.desktop.metric("field_unconfirmed", 1)
+                    raise UnverifiedReaction(str(pending)) from None
+                remember_insertion(work, frame, action, info)
+                record = {"action": data, "receipt": info or "dispatched, verify on screen"}
+                was_result = isinstance(action, Press) and any(
+                    c["role"] == "AXSearchResult" and c["id"] == action.id
+                    for c in state.get("controls", ())
+                )
+                if was_result or (stage == "searched" and isinstance(action, (Click, Press))):
+                    record["stage"] = "opening a search result"
+                work.state.history.append(record)
+                if action.op in {"send", "send_visible"}:
+                    return
+                if isinstance(action, (Open, Search)):
+                    work.state.destination = ""
+                    if check_remaining:
+                        plan.more = await needs_follow_up(work, text, action)
+                    if plan.more or work.desktop.timed_input:
+                        current = await landing_frame(
+                            work, action, frame, work.settings.pace if plan.more else 0
+                        )
+                        if plan.more and isinstance(action, Search):
+                            followed = await open_result(work, text, source, action, current)
+                            navigation_progress = "opened_result" if followed else "searched"
+                    if isinstance(action, Open):
+                        work.state.destination = action.target
+                        if plan.more:
+                            navigation_progress = "launched"
+                elif plan is link or (was_result and plan.more):
+                    landed = await work.desktop.settle(frame, response_budget=8)
+                    current = await result_page(
+                        work, landed, origin=state.get("controls", []), request=text
+                    )
+                    work.state.task_window = current.target
+                    navigation_progress = "opened_result"
+                elif plan.more:
+                    if action.op in {"compose", "clock", "video", "fill", "insert", "canvas_text"}:
+                        # These adapters have their own readbacks, not a native input timestamp.
+                        after = work.desktop.frame
+                        await asyncio.sleep(work.settings.pace)
+                        await work.desktop.next_frame(after.seq, frame.window)
+                        continue
+                    current = await work.desktop.settle(frame, pace=work.settings.pace)
+                    if (
+                        routine
+                        and isinstance(action, Press)
+                        and frame.app == "com.google.Chrome"
+                        and not state.get("background")
+                    ):
+                        for c in state.get("controls", ()):
+                            if c["id"] == action.id and c["role"] == "AXButton":
+                                if stage != "activated_button":
+                                    activated_labels.clear()
+                                activated_labels.append(c["label"])
+                                navigation_progress = "activated_button"
+                                break
+                    if (
+                        routine
+                        and current
+                        and frame.same_surface(current)
+                        and not frame.same_view(current)
+                    ):
+                        observed_input = current
+                    if (
+                        step == 0
+                        and isinstance(action, TypeText)
+                        and plan._routine is action
+                        and frame
+                        and await insertion_complete(work, state, action, frame, current)
+                    ):
+                        work.state.memory = ""
+                        work.desktop.metric("silent_finish", 1)
+                        return
+                elif work.desktop.timed_input and (
+                    action.op in {"click", "press", "drag", "scroll", "type"}
+                    or data.get("key") == "enter"
+                ):
+                    # A visible reaction is useful even on a final click. It cannot prove delivery.
+                    await work.desktop.settle(frame)
+        if not plan.more:
+            return
+    if not proactive:
+        work.desktop.metric("turn_step_limit", 1)
+        work.ui.emit("status", message="Step limit reached. Inspect before continuing.")

@@ -1,0 +1,132 @@
+"""A single in-flight, replaceable intent. This service cannot send desktop events."""
+
+import asyncio
+import time
+from dataclasses import dataclass
+
+from ..core.intent import interpret
+from ..core.ports import Decisions, Desktop, Metric
+from ..core.shortcuts import DirectChoices
+from ..core.workflows.windows import WindowRoute
+from ..domain.context import Conversation
+from .jobs import Jobs
+
+Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
+
+
+@dataclass(slots=True)
+class Candidate:
+    text: str
+    prediction: asyncio.Task[Prediction]
+
+
+class IntentCache:
+    def __init__(
+        self,
+        models: Decisions,
+        state: Conversation,
+        scheduler: Jobs,
+        metric: Metric,
+        batch: bool,
+        desktop: Desktop,
+    ):
+        self.models = models
+        self.desktop = desktop
+        self.state = state
+        self.scheduler = scheduler
+        self.metric = metric
+        self.delay = 0 if batch else 0.085
+        self.route_applications = False
+        self.applications: frozenset[str] = frozenset()
+        self._current: Candidate | None = None
+
+    def cancel(self) -> None:
+        self._current = None
+        self.scheduler.cancel("intent")
+
+    async def _interpret(self, text: str, source: str) -> Prediction:
+        route = None
+        direct = None
+        if source in {"speech", "typed"}:
+            route = WindowRoute.snapshot(
+                self.desktop.frame, self.desktop.windows, self.state.task_window
+            )
+            if (
+                self.route_applications
+                and not self.state.clarification
+                and not self.state.delegation
+                and not self.state.visible()
+            ):
+                direct = DirectChoices.snapshot(
+                    text, self.desktop.frame, self.applications, self.desktop.controls
+                )
+        intent = await interpret(
+            self.models,
+            self.state,
+            text,
+            source,
+            continuous=self.route_applications,
+            windows=route,
+            direct=direct,
+            non_editing_page=(
+                self.desktop.service == "other"
+                and self.desktop.frame is not None
+                and self.desktop.frame.foreground
+                and not self.desktop.editor
+                and not any(item["role"].endswith("Field") for item in self.desktop.controls)
+            ),
+        )
+        return intent, route, direct if direct and direct.attempted else None
+
+    async def _predict(self, text: str) -> Prediction:
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        return await self._interpret(text, "speech")
+
+    def prepare(self, text: str) -> None:
+        if self._current and self._current.text == text:
+            return
+        self.cancel()
+        self._current = Candidate(text, self.scheduler.start("intent", self._predict(text)))
+
+    def short_turn(self, text: str) -> bool:
+        """An already resolved, single-word input under a current game binding.
+
+        Never await a prediction, grant a lease or execute from the ASR task.
+        An edited transcript, interruption or surface change withdraws this hint.
+        """
+        current = self._current
+        frame = self.desktop.frame
+        if (
+            not current
+            or current.text != text
+            or len(text) > 8
+            or len(text.split()) != 1
+            or self.state.delegation != "play"
+            or time.monotonic() >= self.state.play_until
+            or self.state.clarification
+            or not frame
+            or not frame.foreground
+            or not current.prediction.done()
+            or current.prediction.cancelled()
+            or current.prediction.exception() is not None
+        ):
+            return False
+        intent, route, _ = current.prediction.result()
+        return intent in {"left", "right", "up", "down"} and (
+            route is None or route.frame.same_surface(frame)
+        )
+
+    async def resolve(self, text: str, source: str) -> tuple[str, WindowRoute | None]:
+        intent, route, _ = await self.resolve_turn(text, source)
+        return intent, route
+
+    async def resolve_turn(self, text: str, source: str) -> Prediction:
+        candidate = self._current
+        if source == "speech" and candidate and candidate.text == text:
+            self._current = None
+            self.metric("intent_reused", 1)
+            # A low-confidence result is an abstention, not a reason to retry the same prediction.
+            return await candidate.prediction
+        self.cancel()
+        return await self._interpret(text, source)

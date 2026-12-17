@@ -1,0 +1,119 @@
+.PHONY: setup mac run test test-core test-mac live live-mac doctor probe speech osworld-check
+
+PY = .venv/bin/python
+setup:
+	uv sync --frozen --python 3.13
+	@test -e config/credentials.yaml || (umask 077 && cp -n config/credentials.example.yaml config/credentials.yaml)
+	@test -e .env || (umask 077 && cp -n .env.example .env)
+
+mac: setup
+	./scripts/build-mac.sh
+
+run:
+	@test -x .build/Doppio.app/Contents/MacOS/Doppio || $(MAKE) mac
+	open .build/Doppio.app
+
+.PHONY: protocol-schema test-protocol
+
+protocol-schema:
+	$(PY) -m protocol.contract --write
+
+test-protocol:
+	$(PY) -m protocol.contract
+	$(PY) -m unittest tests.test_protocol -v
+	swift test --package-path mac --filter ProtocolFixtureTests
+
+test-core:
+	.venv/bin/ruff check doppio benchmark tests turn/*.py scripts protocol
+	.venv/bin/ruff format --check doppio benchmark tests turn/*.py scripts protocol
+	$(PY) -m unittest discover -s tests -v
+	node --test tests/*.test.mjs
+	node --check mac/Resources/editor.js
+	node --check < mac/Resources/clock.jsx
+
+test-mac:
+	swift test --package-path mac
+
+test: test-core test-mac
+
+doctor:
+	$(PY) -m doppio doctor
+
+probe:
+	$(PY) -m doppio doctor --live
+
+live:
+	$(PY) -m benchmark.live
+
+speech:
+	$(PY) -m benchmark.speech
+
+live-mac:
+	DOPPIO_ROOT="$(CURDIR)" DOPPIO_LIVE_TEST=1 swift test --package-path mac --filter LiveTests
+
+.PHONY: live-edit
+live-edit:
+	DOPPIO_ROOT="$(CURDIR)" DOPPIO_EDIT_TEST=1 swift test --package-path mac --filter EditingLiveTests
+
+osworld-check:
+	$(PY) benchmark/run.py --check
+
+.PHONY: package candidate pin-mac check-pin unpin-mac
+package:
+	./scripts/build-mac.sh --standalone
+
+candidate:
+	./scripts/build-mac.sh --candidate
+
+pin-mac:
+	python3 scripts/mac_session.py pin
+
+check-pin:
+	python3 scripts/mac_session.py check
+
+unpin-mac:
+	python3 scripts/mac_session.py unpin
+
+.PHONY: measure-next-start
+measure-next-start:
+	@mkdir -p .build
+	@touch .build/measure-next-start
+	@echo "The next checkout app launch within 15 minutes will write numeric timings to var/metrics/desktop.jsonl."
+
+.PHONY: turns check-turns listen speech-fixture
+turns:
+	uv sync --frozen --project turn --python 3.13
+	turn/.venv/bin/python turn/install.py
+
+speech-fixture:
+	$(PY) -m benchmark.prepare_voice
+
+check-turns:
+	turn/.venv/bin/python -I -B turn/worker.py check
+
+listen:
+	$(PY) -m benchmark.speech --asr-only
+
+.PHONY: hardware mic-meter osworld-setup osworld-visual osworld-run reaction
+TASK ?= 054
+RUNS ?= 5
+STAMP := $(shell date +%Y%m%d-%H%M%S)
+
+hardware:
+	$(PY) -m benchmark.hardware
+
+mic-meter:
+	$(PY) -m benchmark.hardware --meter
+
+reaction:
+	$(PY) -m benchmark.reaction --runs "$(RUNS)" --out results/reaction-$(STAMP).jsonl
+	$(PY) -m benchmark.latency results/reaction-$(STAMP).jsonl
+
+osworld-setup:
+	./scripts/osworld-setup.sh
+
+osworld-visual:
+	$(PY) -m benchmark.osworld_visual --profile balanced --out results/vision-$(STAMP).json
+
+osworld-run:
+	var/osworld/OSWorld-V2/.venv/bin/python benchmark/run.py --task "$(TASK)" --out results/osworld-$(STAMP)

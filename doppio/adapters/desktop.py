@@ -1,0 +1,565 @@
+"""Native desktop boundary. Only acknowledged proposals can advance the controller."""
+
+import asyncio
+import time
+import uuid
+from collections.abc import Callable
+
+from ..core.ports import Emit, Metric
+from ..domain.context import DispatchTiming, Frame
+from ..domain.decisions import (
+    BoardNotPosted,
+    FieldNotPosted,
+    MissingTarget,
+    Rejected,
+    UnconfirmedInsertion,
+    UnverifiedReaction,
+    ViewNotPosted,
+)
+from ..domain.events import Controls, Observation, Receipt, WindowEntry
+from ..metrics import NAMES
+
+_TYPING_SETTLE_SECONDS = 0.8
+_FIELD_METRICS = {
+    "Field changed or unavailable": "field_unavailable",
+    "Cannot focus the requested field": "field_focus_failed",
+    "Field focus interrupted": "field_focus_failed",
+    "Check the text selection": "field_selection",
+    "Field focus changed. Check for partial input.": "field_focus_failed",
+    "Field length unconfirmed. Inspect before continuing.": "field_readback_failed",
+}
+_RECEIPT_ERRORS = {
+    "Editor focus changed before the shortcut": "I couldn't verify the active editor. No shortcut was sent.",
+    "Stale target or permission lost": "The window or its permissions changed. Check the active app.",
+    "Window changed": "The active window changed before input.",
+    "View changed before dispatch": "The view changed before input. No input was dispatched.",
+    "View changed": "The selected control changed before input.",
+    "Target changed or expired": "The target changed or the question expired.",
+    "Declined or expired": "The action was declined or the question expired.",
+    "Typing interrupted": "Typing stopped. Check for partial text before continuing.",
+    "Field changed. Check for partial input.": "The field changed. Check for partial input.",
+    "Cannot focus the requested field": "The app did not accept focus. Check for partial input.",
+    "Field changed or unavailable": "The target field changed. Nothing was typed.",
+    "Check the text selection": "Place the caret without selecting any text.",
+    "Field focus interrupted": "Focus changed. Check the active field.",
+    "Field focus changed. Check for partial input.": "Focus changed. Check for partial input.",
+    "Field length unconfirmed. Inspect before continuing.": "Text length did not match. Check for partial input.",
+    "No matching recent insertion": "The previous insertion is no longer available for correction.",
+    "This editor cannot revise a scoped selection": "This editor cannot safely change just the requested text.",
+    "Revision field changed": "The editor or caret changed. No correction made.",
+    "Revision unconfirmed. Inspect before continuing.": "The correction could not be verified. Check the editor.",
+    "Control activation unconfirmed": "The app did not confirm activation. Check the page.",
+    "Cannot verify the visible link": "I couldn't identify a clickable part of that link.",
+    "Link changed before dispatch": "The link changed before the click.",
+    "Canvas changed before input": "The drawing surface changed before input.",
+    "Canvas drag interrupted": "Drawing stopped. Check the canvas for a partial stroke.",
+    "Canvas text target unavailable": "The drawing surface changed.",
+    "Canvas text tool unavailable": "The Text tool or color could not be verified.",
+    "Canvas text editor unavailable": "No empty text editor appeared at that point.",
+    "Canvas text readback uncertain": "Check the drawing before trying to enter more text.",
+    "Stroke palette unavailable": "The Stroke palette is unavailable.",
+    "Stroke selection unavailable": "The Stroke button is unavailable.",
+    "Stroke color unverified": "The selected stroke color could not be verified.",
+    "Canvas text surface unavailable": "The canvas did not return after the color selection.",
+    "Ask me to send this draft separately.": "Ask me to send this draft separately.",
+    "Text selection changed before input": "The text selection changed before input.",
+    "No selectable text at the double-click point": "I couldn't locate selectable text there. No click was sent.",
+    "Invalid double-click point": "The double-click position is unavailable.",
+    "Text point obscured": "Another window covers that text. No click was sent.",
+    "Text owner unavailable": "I couldn't identify the editor for that text.",
+    "Text point protected": "This text control is protected or disabled.",
+    "Point outside editor": "That point is outside the text field.",
+    "Text window changed": "The window containing the text changed.",
+    "Text point is an interactive control": "The point is on a link or button. No click was sent.",
+    "Non-text control at the double-click point": "The target is outside selectable text.",
+    "Text document changed": "I couldn't verify the current document for that text.",
+}
+
+
+class NativeDesktop:
+    """One latest observation and up to one unacknowledged input per work item."""
+
+    def __init__(
+        self,
+        emit: Emit,
+        metric: Metric,
+        ensure_current: Callable[[], None],
+        permitted: Callable[[], bool],
+    ):
+        self.emit = emit
+        self.metric = metric
+        self.ensure_current = ensure_current
+        self.permitted = permitted
+        self.frame: Frame | None = None
+        self.windows: tuple[WindowEntry, ...] = ()
+        self.controls: list[dict] = []
+        self.service: str | None = None
+        self.editor = False
+        self._labels_ready = asyncio.Event()
+        self._route_ready = asyncio.Event()
+        self.image_seq = -1
+        self.changed = asyncio.Event()
+        self.pending: dict[str, asyncio.Future[tuple[Receipt, int]]] = {}
+        self._timing: DispatchTiming | None = None
+        self._settling = False
+        self._surface_seq = -1
+        self._last_change: tuple[int, int | None] = (-1, None)
+
+    def revoke(self) -> None:
+        self._timing = None
+        self._settling = False
+        self.changed.set()
+        for future in self.pending.values():
+            future.cancel()
+        self.pending.clear()
+
+    def reset(self) -> None:
+        self.revoke()
+        self.frame = None
+        self.windows = ()
+        self.image_seq = self._surface_seq = -1
+        self._last_change = (-1, None)
+        self.controls = []
+        self.service = None
+        self.editor = False
+        self._labels_ready.clear()
+        self._route_ready.clear()
+        self.changed.clear()
+
+    def observe(self, msg: Observation) -> None:
+        prior = self.frame
+        if prior and msg.seq <= prior.seq:
+            return
+        same = prior is not None and (
+            prior.window,
+            prior.app,
+            prior.target,
+            prior.foreground,
+            prior.desktop_unavailable,
+        ) == (
+            msg.window,
+            msg.app,
+            msg.target,
+            msg.foreground,
+            msg.desktop_unavailable,
+        )
+        if msg.desktop_unavailable:
+            # A display filter may be unavailable on an otherwise clear
+            # Finder desktop. Never reuse old screen evidence in that state.
+            self.image_seq = -1
+            if not same:
+                self._surface_seq = msg.seq
+            self._last_change = (-1, None)
+            self.controls = []
+            self.service = None
+            self.editor = False
+            self._labels_ready.clear()
+            self._route_ready.clear()
+            image, captured = "", None
+        elif msg.image:
+            image, captured = msg.image, msg.captured_at_ns
+            self.controls = []
+            self.service = None
+            self.editor = False
+            self._labels_ready.clear()
+            self._route_ready.clear()
+            self.image_seq = msg.seq
+            if not same:
+                self._surface_seq = msg.seq
+            if not same or prior.image != image:
+                self._last_change = msg.seq, captured
+        elif same and not prior.desktop_unavailable:
+            # Only the latest image is retained. Its original sequence and capture time
+            # survive any number of heartbeat publications, even before the action receipt.
+            image, captured = prior.image, prior.captured_at_ns
+        else:
+            raise ValueError("Missing first image for this surface")
+        self.windows = tuple(msg.windows)
+        self.frame = Frame(
+            msg.seq,
+            msg.window,
+            msg.app,
+            image,
+            time.monotonic(),
+            captured,
+            msg.target,
+            msg.foreground,
+            msg.desktop,
+            msg.desktop_unavailable,
+        )
+        self.changed.set()
+
+    async def target_window(self, key: str, *, present: bool) -> Frame:
+        """Bind one approved window and wait for an exact, fresh capture acknowledgement."""
+        self.ensure_current()
+        origin = self.frame
+        if (
+            not origin
+            or not origin.target
+            or self.awaiting_evidence
+            or sum(item.key == key for item in self.windows) != 1
+            or time.monotonic() - origin.received > 2
+        ):
+            raise MissingTarget("The requested window is no longer available.")
+        token = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self.pending[token] = future
+        start = time.monotonic()
+        try:
+            self.emit(
+                "target_window", id=token, key=key, present=present, window=origin.window, seq=origin.seq
+            )
+            async with asyncio.timeout(4):
+                receipt, _ = await future
+                self.ensure_current()
+                if receipt.result != "ok":
+                    raise MissingTarget("Cannot access that window. Please check the target.")
+                while True:
+                    self.ensure_current()
+                    current = self.frame
+                    if (
+                        current
+                        and self.image_seq > origin.seq
+                        and current.target == key
+                        and (not present or current.foreground)
+                    ):
+                        self.metric(
+                            "window_present_ms" if present else "window_bind_ms",
+                            (time.monotonic() - start) * 1000,
+                        )
+                        return current
+                    if (
+                        current
+                        and current.seq > origin.seq
+                        and current.target not in (key, origin.target)
+                    ):
+                        raise MissingTarget("A different window appeared.")
+                    self.changed.clear()
+                    await self.changed.wait()
+        except TimeoutError:
+            raise MissingTarget("The selected window did not become ready.") from None
+        finally:
+            self.pending.pop(token, None)
+
+    def labels(self, msg: Controls) -> None:
+        if (
+            self.permitted()
+            and self.frame
+            and not self.frame.desktop
+            and self.frame.window == msg.window
+            and (msg.seq is None or self.image_seq <= msg.seq <= self.frame.seq)
+        ):
+            self.controls = [item.model_dump() for item in msg.items]
+            self.service = msg.service if self.frame.app == "com.google.Chrome" else None
+            self.editor = bool(self.service and self.service != "other" and msg.editor)
+            self._route_ready.set()
+            # A repaint can confirm the editor route without yielding any
+            # field IDs. Let a pending edit wait for the next complete scan.
+            if self.editor and not self.controls:
+                self._labels_ready.clear()
+            else:
+                self._labels_ready.set()
+
+    async def visible_controls(self, budget: float = 0.45, *, route_only: bool = False) -> None:
+        """Give parallel AX discovery a chance to catch up with a changed image."""
+        ready = self._route_ready if route_only else self._labels_ready
+        if self.frame and not ready.is_set():
+            try:
+                async with asyncio.timeout(budget):
+                    while self.frame and not ready.is_set():
+                        await ready.wait()
+            except TimeoutError:
+                pass
+        self.ensure_current()
+
+    def receive(self, msg: Receipt) -> None:
+        future = self.pending.get(msg.id)
+        if future and not future.done():
+            # A frame can arrive after this callback but before dispatch() resumes.
+            future.set_result((msg, self.frame.seq if self.frame else -1))
+
+    async def next_frame(self, after: int, window: str | None = None) -> Frame:
+        async with asyncio.timeout(4):
+            while not self.frame or self.frame.seq <= after:
+                self.changed.clear()
+                await self.changed.wait()
+            if window and self.frame.window != window:
+                raise Rejected("Window changed. Control released.")
+            return self.frame
+
+    def edit_evidence(self, before: Frame, pending: UnconfirmedInsertion) -> Frame | None:
+        """A live post-receipt observation and changed pixels since the named edit."""
+        self.ensure_current()
+        current = self.frame
+        if (
+            self.permitted()
+            and current
+            and current.foreground
+            and before.same_surface(current)
+            and current.seq > pending.receipt_seq
+            and self._surface_seq <= pending.sent_seq < self._last_change[0]
+            and current.image != before.image
+        ):
+            return current
+        return None
+
+    async def settle(
+        self,
+        before: Frame,
+        *,
+        pace: float = 0,
+        response_budget: float = 1.5,
+        destinations: tuple[str, ...] = (),
+        require_change: bool = True,
+    ) -> Frame:
+        """Wait for evidence from this dispatch. Never replay a timed-out input."""
+        self.ensure_current()
+        timing = self._timing
+        if timing is None:
+            raise Rejected("No current dispatch to verify.")
+        start = time.monotonic()
+        self._settling = True
+        try:
+            if (
+                timing.posted_at_ns is not None
+                and before.captured_at_ns is not None
+                and timing.posted_at_ns < before.captured_at_ns
+            ):
+                raise Rejected("Inconsistent screen and input times. Inspect before continuing.")
+            # Pacing is a user preference. Frames arriving before or during it count.
+            if pace:
+                await asyncio.sleep(pace)
+            async with asyncio.timeout(response_budget):
+                while True:
+                    self.ensure_current()
+                    current = self.frame
+                    if self._timing is not timing or not self.permitted() or not current:
+                        raise Rejected("Control released while waiting for the screen.")
+                    if not destinations and (
+                        self._surface_seq > timing.sent_seq or not before.same_surface(current)
+                    ):
+                        raise Rejected("Window changed. Control released.")
+                    # Focus can change without changing any pixels. Only an explicit
+                    # native readback on a left click permits this path. Require
+                    # another live frame and retain the ordinary ownership fence.
+                    if timing.focus_verified and not destinations and current.seq > timing.receipt_seq:
+                        self.metric("focus_verified", 1)
+                        return current
+                    # A client may repeat the whole JPEG instead of sending an empty heartbeat.
+                    if (
+                        (not destinations or current.app in destinations)
+                        and timing.shows_after(self.image_seq, current.captured_at_ns)
+                        and (
+                            not require_change
+                            or (timing.shows_after(*self._last_change) and current.image != before.image)
+                        )
+                    ):
+                        return current
+                    # Single event loop. Register without yielding between the scan and wait.
+                    self.changed.clear()
+                    await self.changed.wait()
+        except TimeoutError:
+            self.metric("settle_timeout", 1)
+            if not self.frame or self.frame.seq <= timing.sent_seq:
+                self.metric("settle_no_frames", 1)
+                raise UnverifiedReaction(
+                    "The screen stream stalled. Check window sharing before continuing."
+                ) from None
+            if self.image_seq <= timing.sent_seq or self.frame.image == before.image:
+                self.metric("settle_unchanged", 1)
+                raise UnverifiedReaction(
+                    "The view stayed unchanged after input. Check the active page before continuing."
+                ) from None
+            self.metric("settle_wrong_view", 1)
+            if timing.posted_at_ns is not None:
+                if current.captured_at_ns is None or self._last_change[1] is None:
+                    self.metric("settle_missing_clock", 1)
+                elif self._last_change[1] <= timing.posted_at_ns:
+                    self.metric("settle_early_frame", 1)
+            raise UnverifiedReaction("No verified screen reaction. Inspect before continuing.") from None
+        finally:
+            # Revocation may already have advanced the metric sink to a new turn.
+            if self._timing is timing:
+                self._timing = None
+                self._settling = False
+                self.metric("settle_ms", (time.monotonic() - start) * 1000)
+
+    @property
+    def timed_input(self) -> bool:
+        return self._timing is not None and self._timing.posted_at_ns is not None
+
+    @property
+    def awaiting_evidence(self) -> bool:
+        return bool(self.pending) or self._settling
+
+    async def _reviewed_frame(self, reviewed: Frame, current: Frame, *, typing: bool) -> Frame:
+        """A blinking caret can briefly hide the exact reviewed image. Never relax equality."""
+        kind = "typing" if typing else "input"
+        start = time.monotonic()
+        deadline = min(start + _TYPING_SETTLE_SECONDS, reviewed.received + 12)
+        try:
+            async with asyncio.timeout(max(0, deadline - start)):
+                while not reviewed.same_view(current):
+                    current = await self.next_frame(current.seq, reviewed.window)
+                    self.ensure_current()
+                    if not self.permitted() or not reviewed.same_surface(current):
+                        raise Rejected("Input target changed. No input was dispatched.")
+        except TimeoutError:
+            self.metric(kind + "_view_changed", 1)
+            message = "No text was dispatched." if typing else "No input was dispatched."
+            raise ViewNotPosted("The editing view changed. " + message) from None
+        finally:
+            self.metric(kind + "_view_wait_ms", (time.monotonic() - start) * 1000)
+        return current
+
+    async def dispatch(self, action: dict, frame: Frame | None, *, routine: bool = False) -> str:
+        self.ensure_current()
+        current = self.frame
+        if not self.permitted() or not frame or not current or not frame.same_surface(current):
+            raise Rejected("Control requires an approved, current window")
+        if frame.desktop and (action["op"] not in {"open", "search"} or self._surface_seq > frame.seq):
+            raise Rejected("Open an application before interacting with a window.")
+        if not current.foreground and not (
+            action["op"] == "press"
+            and routine
+            and current.target
+            and sum(c["id"] == action.get("id") and c["role"] == "AXButton" for c in self.controls) == 1
+        ):
+            raise Rejected("This action requires a verified foreground window.")
+        bind_view = routine and action["op"] in {
+            "type",
+            "fill",
+            "insert",
+            "click",
+            "press",
+            "key",
+            "drag",
+            "canvas_text",
+            "scroll",
+        }
+        if bind_view and frame.image != current.image:
+            current = await self._reviewed_frame(frame, current, typing=action["op"] == "type")
+        if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
+            raise Rejected("Input target changed. No input was dispatched.")
+        if self.awaiting_evidence:
+            raise Rejected("Another proposal is outstanding")
+        self._timing = None
+        if action["op"] in ("move", "hit") and current.image == frame.image:
+            frame = current
+        sent = time.monotonic()
+        if sent - frame.received > 12:
+            raise Rejected("Observation expired. Please retry.")
+        if bind_view:
+            # Keep the original 12s deadline even if a later frame is a byte-for-byte match.
+            frame = current
+        token = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self.pending[token] = future
+        try:
+            if action["op"] in {"open", "search"}:
+                self.metric("active_service", int(self.service is not None))
+                self.controls = []
+                self.service = None
+                self.editor = False
+                self._labels_ready.clear()
+                self._route_ready.clear()
+            elif action["op"] == "press":
+                self.metric(
+                    "in_place_button",
+                    int(any(c["id"] == action["id"] and c["role"] == "AXButton" for c in self.controls)),
+                )
+            name = "proposal_" + action["op"]
+            self.metric(name if name in NAMES else "proposal_other", 1)
+            if action["op"] not in {"move", "hit", "photo", "sample"}:
+                self.metric("routine_proposal" if routine else "review_proposal", 1)
+            self.emit(
+                "action",
+                id=token,
+                action=action,
+                window=frame.window,
+                seq=frame.seq,
+                **({"routine": True} if routine else {}),
+            )
+            async with asyncio.timeout(39):
+                receipt, receipt_seq = await future
+        finally:
+            self.pending.pop(token, None)
+        # A revocation may have arrived in the same event-loop tick as the receipt.
+        self.ensure_current()
+        self.metric("dispatch_ms", (time.monotonic() - sent) * 1000)
+        if receipt.result != "ok":
+            if receipt.result == "Editor focus changed before the shortcut":
+                self.metric("editor_focus_unavailable", 1)
+            named = action["op"] == "insert" or (
+                action["op"] == "fill" and len(action.get("fields", ())) == 1
+            )
+            # Only these two explicit preflight failures prove that no text
+            # could have landed. An absent timestamp alone proves nothing.
+            if (
+                named
+                and routine
+                and current.app == "com.google.Chrome"
+                and current.foreground
+                and receipt.posted_at_ns is None
+                and receipt.result in {"Field changed or unavailable", "View changed before dispatch"}
+            ):
+                self.metric("receipt_stale", 1)
+                if receipt.result == "Field changed or unavailable":
+                    self.metric("field_unavailable", 1)
+                    raise FieldNotPosted(_RECEIPT_ERRORS[receipt.result])
+                raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
+            if (
+                action["op"] == "move"
+                and receipt.result == "Expired permission or changed board"
+                and receipt.posted_at_ns is None
+            ):
+                self.metric("manual_not_posted", 1)
+                raise BoardNotPosted("Board changed before the key was sent.")
+            if name := _FIELD_METRICS.get(receipt.result):
+                self.metric(name, 1)
+                if (
+                    name == "field_readback_failed"
+                    and routine
+                    and action["op"] == "insert"
+                    and current.app == "com.google.Chrome"
+                    and current.foreground
+                ):
+                    # Only this fixed native result establishes that every chunk
+                    # was posted with focus maintained. Never treat it as success.
+                    raise UnconfirmedInsertion(current.seq, receipt_seq)
+            if receipt.result == "Declined or expired":
+                self.metric("receipt_declined", 1)
+            elif any(word in receipt.result.lower() for word in ("stale", "changed", "expired")):
+                self.metric("receipt_stale", 1)
+            else:
+                self.metric("receipt_failed", 1)
+            # Never expose application, document or provider strings from an unexpected receipt.
+            raise Rejected(
+                _RECEIPT_ERRORS.get(
+                    receipt.result,
+                    "Desktop declined or interrupted the operation. Inspect before retrying.",
+                )
+            )
+        self.metric("receipt_ok", 1)
+        if routine and receipt.posted_at_ns is not None and current.foreground:
+            if action["op"] == "click" and action.get("button") == "double":
+                self.metric("double_click_posted", 1)
+                if receipt.info == "Nonempty text selection observed. Check the selected words.":
+                    self.metric("selection_nonempty", 1)
+            elif (
+                action["op"] == "key"
+                and action.get("modifiers") == ["cmd"]
+                and action.get("key") in {"b", "i", "u"}
+                and receipt.info == "Style shortcut posted to a nonempty selection. Verify the result."
+            ):
+                self.metric("style_shortcut_posted", 1)
+        focus = (
+            receipt.focus_verified is True
+            and receipt.posted_at_ns is not None
+            and current.foreground
+            and current.app == "com.google.Chrome"
+            and action["op"] == "click"
+            and action.get("button") == "left"
+        )
+        self._timing = DispatchTiming(current.seq, receipt_seq, receipt.posted_at_ns, focus)
+        return receipt.info[:1200]

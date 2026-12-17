@@ -1,0 +1,34 @@
+name: Doppio checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: make setup
+      - name: Check the wire schema and protocol version
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          .venv/bin/python -m protocol.contract
+          .venv/bin/python -m protocol.compatibility "$BASE_SHA"
+      - run: make test-core
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: make setup
+      - name: Exchange protocol fixtures between Swift and Python
+        run: make test-protocol
+      - run: make test-mac package

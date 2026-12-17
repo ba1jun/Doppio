@@ -1,0 +1,55 @@
+{
+  "timing": [
+    {"name":"early result","posted":9007199254740992,"captured":9007199254740993,"before_receipt":true,"ready":true},
+    {"name":"late stale image","posted":201,"captured":200,"before_receipt":false,"ready":false},
+    {"name":"clock tie","posted":200,"captured":200,"before_receipt":true,"ready":false},
+    {"name":"after receipt","posted":200,"captured":300,"before_receipt":false,"ready":true},
+    {"name":"missing capture time","posted":200,"before_receipt":false,"ready":false},
+    {"name":"legacy early","before_receipt":true,"ready":false},
+    {"name":"legacy late","before_receipt":false,"ready":true}
+  ],
+  "proposal": {"event":"action","epoch":1,"turn":2,"window":"A","seq":1,"id":"pending","action":{"op":"click","button":"left","x":0.2,"y":0.6}},
+  "receipts": [
+    {"event":"receipt","epoch":1,"id":"other","result":"ok","info":"unknown"},
+    {"event":"receipt","epoch":1,"id":"pending","result":"ok","info":"first"},
+    {"event":"receipt","epoch":1,"id":"pending","result":"ok","info":"duplicate"}
+  ],
+  "barriers": [
+    {
+      "trigger":{"event":"takeover","epoch":1,"serial":1},
+      "ignore":[
+        {"event":"invalidate","epoch":1,"turn":3,"takeover":2},
+        {"event":"invalidate","epoch":1,"turn":3},
+        {"event":"reply","spoken":true,"epoch":1,"turn":3,"text":"blocked"}
+      ],
+      "ack":{"event":"invalidate","epoch":1,"turn":3,"takeover":1}
+    },
+    {
+      "trigger":{"event":"cancel","epoch":1},
+      "ignore":[{"event":"reply","spoken":true,"epoch":1,"turn":2,"text":"blocked"}],
+      "ack":{"event":"invalidate","epoch":1,"turn":3}
+    }
+  ],
+  "late":[
+    {"event":"reply","spoken":true,"epoch":1,"turn":2,"text":"old turn"},
+    {"event":"reply","spoken":true,"epoch":2,"turn":3,"text":"wrong epoch"},
+    {"event":"action","epoch":1,"turn":2,"window":"A","seq":1,"id":"pending","action":{"op":"click","button":"left","x":0.2,"y":0.6}}
+  ],
+  "current":{"event":"reply","spoken":true,"epoch":1,"turn":3,"text":"current"},
+  "routine":[
+    {"action":{"op":"key","key":"tab","modifiers":[]},"app":"test","eligibility":true,"native":true},
+    {"action":{"op":"key","key":"enter","modifiers":["cmd"]},"app":"com.google.Chrome","eligibility":true,"native":false},
+    {"action":{"op":"click","x":0.5,"y":0.5,"button":"left"},"app":"test","role":"AXButton","label":"Next","eligibility":true,"native":true},
+    {"action":{"op":"click","x":0.5,"y":0.5,"button":"left"},"app":"test","role":"AXButton","label":"Unknown","eligibility":true,"native":false},
+    {"action":{"op":"click","x":0.5,"y":0.5,"button":"left"},"app":"test","role":"AXButton","label":"Send","eligibility":true,"native":false},
+    {"action":{"op":"press","id":"0123456789abcdef"},"app":"test","role":"AXButton","label":"购买","eligibility":true,"native":false},
+    {"action":{"op":"type","text":"Test"},"app":"test","role":"AXTextField","label":"Password","editable":true,"empty":true,"eligibility":true,"native":false},
+    {"action":{"op":"type","text":"Test"},"app":"test","role":"AXTextField","label":"Title","editable":true,"empty":false,"eligibility":true,"native":false},
+    {"action":{"op":"type","text":"Test"},"app":"test","role":"AXTextField","label":"Title","editable":true,"empty":true,"eligibility":true,"native":true},
+    {"action":{"op":"send"},"app":"com.google.Chrome","eligibility":false,"native":false}
+  ],
+  "playback":[
+    {"interrupted":false,"events":["pcm","pcm_end"]},
+    {"interrupted":true,"events":["pcm"]}
+  ]
+}
