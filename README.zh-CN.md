@@ -8,6 +8,7 @@
   <a href="README.md">English</a> · 简体中文
 </p>
 <p align="center">
+  <a href="#使用演示">使用演示</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#配置-api">配置 API</a> ·
   <a href="#开启语音">开启语音</a> ·
@@ -16,7 +17,69 @@
   <a href="#参与贡献">参与贡献与加入微信群</a>
 </p>
 
+<p align="center">
+  <a href="https://vimeo.com/1256066666">
+    <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238682191-243244fa149332c0323db0ecc7f96d1adefb365990736958445d292998c2f09c-d_1280%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="在 Vimeo 上观看 Doppio 简介"><br>
+    <strong>Doppio 简介</strong> · 1:00 · Vimeo
+  </a>
+</p>
+
 Doppio 在操作应用、回答问题的同时，仍能听到你的指令。你可以让它找按钮、在窗口上画标记，或直接修改文档。它说到一半，你也可以插话说 **“等一下，标题保留，只改第二段。”** Doppio 会停止播报，听完新的要求，再根据窗口里的最新内容继续操作。
+
+## 使用演示
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067945">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684050-708ac09405d181b14e122c7de197730533291e63c5cf1a6094453cd52f33018a-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="观看语音打断演示"><br>
+        <strong>语音打断</strong> · 0:44
+      </a><br>
+      在回答中途改指令
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067915">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684013-20dcf8e9295c7bf09b9977c07a5450b23ec7873b8431bc1d6d46f3566671fa6f-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="观看2048演示"><br>
+        <strong>2048</strong> · 0:39
+      </a><br>
+      说出方向，移动方块
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067914">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684037-0fe7e9fd6f563390e5352114b34783298a614870f5398a4c268e937aa2367881-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="观看Gmail演示"><br>
+        <strong>Gmail</strong> · 1:18
+      </a><br>
+      用中文口述邮件
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067913">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684021-9a87a38d4b06b99c53881fb274124b5d4e3d3d7e3a123b299410b2a0fe5d1cac-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="观看Excalidraw演示"><br>
+        <strong>Excalidraw</strong> · 0:45
+      </a><br>
+      绘制图形并添加文字
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067912">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684095-71e65a2fa443e815d2c92e3c9ab6860a51a48df68771a70fd69e1da876616f97-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="观看Adobe Illustrator演示"><br>
+        <strong>Adobe Illustrator</strong> · 1:19
+      </a><br>
+      跟着屏幕标注操作
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067951">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684092-69e60a123a33b5db4a38eb71a733262a1f4163ade5c0ca4df62dfe03cc2695ba-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="观看Adobe Premiere Pro演示"><br>
+        <strong>Adobe Premiere Pro</strong> · 1:01
+      </a><br>
+      用语音控制时间线
+    </td>
+  </tr>
+</table>
+
+## 工作原理
+
+**Swift 客户端**负责画面采集、音频播放、屏幕标注和桌面输入。**跨平台 Python 控制器**分别调用决策、推理、语音识别和语音合成四类 API。两个进程通过私有管道交换有明确类型的消息。
 
 ![Doppio 如何在持续采集画面、处理语音和操作桌面时响应用户打断](assets/doppio-architecture.gif)
 
@@ -25,10 +88,6 @@ Doppio 在操作应用、回答问题的同时，仍能听到你的指令。你�
   <a href="docs/architecture.md">系统设计</a> ·
   <a href="docs/protocol.md">会话协议</a>
 </p>
-
-## 工作原理
-
-**Swift 客户端**负责画面采集、音频播放、屏幕标注和桌面输入。**跨平台 Python 控制器**分别调用决策、推理、语音识别和语音合成四类 API。两个进程通过私有管道交换有明确类型的消息。
 
 | 环节 | 系统如何处理 |
 |---|---|

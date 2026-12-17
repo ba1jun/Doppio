@@ -8,6 +8,7 @@
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 <p align="center">
+  <a href="#usage-gallery">Usage gallery</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#configure-the-apis">API setup</a> ·
   <a href="#voice">Voice</a> ·
@@ -16,7 +17,69 @@
   <a href="#contribute">Contribute &amp; WeChat</a>
 </p>
 
+<p align="center">
+  <a href="https://vimeo.com/1256066666">
+    <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238682191-243244fa149332c0323db0ecc7f96d1adefb365990736958445d292998c2f09c-d_1280%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch Introducing Doppio on Vimeo"><br>
+    <strong>Introducing Doppio</strong> · 1:00 · Vimeo
+  </a>
+</p>
+
 Doppio listens while it speaks and works in your apps. Ask it to find a control, annotate a window or edit a document. Halfway through a reply, say **“Wait, keep the title. Change only the second paragraph.”** Doppio stops speaking, keeps your correction and checks the current window before continuing.
+
+## Usage gallery
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067945">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684050-708ac09405d181b14e122c7de197730533291e63c5cf1a6094453cd52f33018a-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch the Interruption demo"><br>
+        <strong>Interruption</strong> · 0:44
+      </a><br>
+      Change course mid-reply
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067915">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684013-20dcf8e9295c7bf09b9977c07a5450b23ec7873b8431bc1d6d46f3566671fa6f-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch the 2048 demo"><br>
+        <strong>2048</strong> · 0:39
+      </a><br>
+      Call out the next move
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067914">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684037-0fe7e9fd6f563390e5352114b34783298a614870f5398a4c268e937aa2367881-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch the Gmail demo"><br>
+        <strong>Gmail</strong> · 1:18
+      </a><br>
+      Dictate a draft in Mandarin
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067913">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684021-9a87a38d4b06b99c53881fb274124b5d4e3d3d7e3a123b299410b2a0fe5d1cac-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch the Excalidraw demo"><br>
+        <strong>Excalidraw</strong> · 0:45
+      </a><br>
+      Draw and label a shape
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067912">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684095-71e65a2fa443e815d2c92e3c9ab6860a51a48df68771a70fd69e1da876616f97-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch the Adobe Illustrator demo"><br>
+        <strong>Adobe Illustrator</strong> · 1:19
+      </a><br>
+      Follow on-screen guidance
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://vimeo.com/1256067951">
+        <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238684092-69e60a123a33b5db4a38eb71a733262a1f4163ade5c0ca4df62dfe03cc2695ba-d_640%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch the Adobe Premiere Pro demo"><br>
+        <strong>Adobe Premiere Pro</strong> · 1:01
+      </a><br>
+      Control the timeline by voice
+    </td>
+  </tr>
+</table>
+
+## How it works
+
+The **Swift app** handles capture, playback, overlays and desktop input. The **portable Python controller** calls four independent APIs for decisions, reasoning, transcription and speech synthesis. The two processes exchange typed messages over private pipes.
 
 ![Doppio handling an interruption across screen capture, audio, model calls and desktop actions](assets/doppio-architecture.gif)
 
@@ -25,10 +88,6 @@ Doppio listens while it speaks and works in your apps. Ask it to find a control,
   <a href="docs/architecture.md">System design</a> ·
   <a href="docs/protocol.md">Session protocol</a>
 </p>
-
-## How it works
-
-The **Swift app** handles capture, playback, overlays and desktop input. The **portable Python controller** calls four independent APIs for decisions, reasoning, transcription and speech synthesis. The two processes exchange typed messages over private pipes.
 
 | During a turn | What happens |
 |---|---|
