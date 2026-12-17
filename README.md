@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://vimeo.com/1256066666">
     <img src="https://i.vimeocdn.com/filter/overlay?src0=https%3A%2F%2Fi.vimeocdn.com%2Fvideo%2F2238682191-243244fa149332c0323db0ecc7f96d1adefb365990736958445d292998c2f09c-d_1280%3Fregion%3Dus&amp;src1=http%3A%2F%2Ff.vimeocdn.com%2Fp%2Fimages%2Fcrawler_play.png" width="100%" alt="Watch Introducing Doppio on Vimeo"><br>
-    <strong>Introducing Doppio</strong> · 1:00 · Vimeo
+    <strong>Introducing Doppio</strong>
   </a>
 </p>
 
