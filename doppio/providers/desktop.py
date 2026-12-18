@@ -24,6 +24,37 @@ class _ProposalReview:
         return await self.gateway.ask(state, questions, image, fmt, proposal=self.plan)
 
 
+def escalation_reason(key: str) -> str:
+    if key.startswith("scope") or key == "direct_scope":
+        return "scope"
+    if key.startswith("check_") or key in {"safe", "release", "trim"}:
+        return "safety"
+    if key in {"window", "distinction", "visibility"}:
+        return "window"
+    if key.startswith("table_") or key in {
+        "pick",
+        "target",
+        "direct_target",
+        "next_button",
+        "matches",
+        "activate",
+    }:
+        return "target"
+    if key in {
+        "goal",
+        "completion",
+        "button_goal",
+        "remaining",
+        "after_press",
+        "useful",
+        "inspect_results",
+    }:
+        return "goal"
+    if key in {"intent", "routing"}:
+        return "intent"
+    return "other"
+
+
 class DesktopModels(Models):
     """Keep high-confidence decisions. Resolve abstentions with the configured reasoner."""
 
@@ -33,6 +64,7 @@ class DesktopModels(Models):
         return self
 
     async def reason(self, state, image="", *, mode="mac", fmt="jpg", effort=None):
+        started = time.monotonic()
         plan = await super().reason(state, image, mode=mode, fmt=fmt, effort=effort)
         action = plan.alternatives[0]
         if (
@@ -53,6 +85,7 @@ class DesktopModels(Models):
             if point:
                 plan.alternatives[0] = Click(op="click", button="double", x=point.x, y=point.y)
                 self.metric("word_localized", 1)
+        self.metric("plan_ms", (time.monotonic() - started) * 1000)
         plan._reasoned = True
         return plan
 
@@ -78,7 +111,11 @@ class DesktopModels(Models):
             and state.get("navigation_progress") in {"opened_result", "launched", "activated_button"}
         )
         reviewer = _ProposalReview(self, plan) if plan._reasoned or named_step else None
-        return await super().select(plan, state, image, fmt, reviewer=reviewer)
+        started = time.monotonic()
+        try:
+            return await super().select(plan, state, image, fmt, reviewer=reviewer)
+        finally:
+            self.metric("selection_ms", (time.monotonic() - started) * 1000)
 
     async def ask(
         self,
@@ -89,23 +126,35 @@ class DesktopModels(Models):
         *,
         proposal: Plan | None = None,
     ) -> dict[str, str]:
-        fast = questions
-        if proposal and "unverified" in questions.get("scope_a0", {}).get("criteria", {}):
-            # Jev answers a binary question. Only the independent reviewer
-            # needs to distinguish missing evidence from a sensitive effect.
-            fast = questions | {
-                "scope_a0": {
-                    **questions["scope_a0"],
-                    "criteria": {
-                        "routine": "Only navigation, game move or reversible editing",
-                        "confirm": "Consequential, sensitive or uncertain",
-                    },
-                }
-            }
+        votes = await self._decide(state, questions, image, fmt, proposal)
+        if "selection_verified" in state:
+            if votes.get("safe") != "allow":
+                self.metric("text_safety_failed", 1)
+            elif votes.get("matches") != "yes":
+                self.metric("text_match_failed", 1)
+            elif votes.get("scope_a0") != "routine":
+                self.metric("text_scope_failed", 1)
+        return votes
+
+    async def _decide(self, state, questions, image, fmt, proposal):
+        # Visual checks with a binding denial must never be downgraded to
+        # advisory votes, even when the planner already proposed the action.
+        verify_view = (
+            "selection_verified" in state
+            or bool(state.get("workspace_command"))
+            or state.get("modal_target") is True
+            or state.get("verify_outcome") is True
+            or bool(questions.keys() & {"trim", "release", "capture"})
+        )
+        if verify_view:
+            proposal = None
         try:
             # A slow fast-path call must not consume the action's observation lifetime.
-            async with asyncio.timeout(2.5 if image else 1.4):
-                accepted = await super().ask(state, fast, image, fmt)
+            if verify_view and not self.config.decision.images:
+                accepted = {}
+            else:
+                async with asyncio.timeout(2.5 if image else 1.4):
+                    accepted = await super().ask(state, questions, image, fmt)
         except Abstained as uncertainty:
             accepted = uncertainty.decided
         except Uncertain:
@@ -116,18 +165,47 @@ class DesktopModels(Models):
             self.metric("decision_unavailable", 1)
             accepted = {}
 
-        # Optional shortcuts never cause a separate escalation. An absent vote
-        # cannot authorize an action, even if the rest of the batch succeeded.
+        # A partial nomination can be resolved in one constrained call. The
+        # literal and tool menus are mutually exclusive. Explicit "none",
+        # unrelated routes and refusals are never reconsidered here.
+        tool = accepted.get("table_tool")
+        nomination = None
+        if (
+            "table_tool" in questions
+            and (tool in questions["table_tool"]["criteria"] or "table_extent" in questions)
+            and tool != "none"
+        ):
+            nomination = "tool"
+        elif (
+            "table_span" in questions
+            and "table_style" in questions
+            and accepted.get("table_span") != "none"
+            and accepted.get("table_style") != "none"
+            and (
+                accepted.get("table_span") in questions["table_span"]["criteria"]
+                or accepted.get("table_style") in questions["table_style"]["criteria"]
+            )
+        ):
+            nomination = "range"
+        if not (
+            accepted.get("direct_target", nomination) == nomination
+            and accepted.get("direct_scope") != "other"
+            and accepted.get("table_extent", "one") == "one"
+            and accepted.get("routing") == "general"
+            and accepted.get("intent", "command") == "command"
+        ):
+            nomination = None
         for key, skip in (("direct_target", "plan"), ("direct_scope", "other")):
-            if key in questions:
+            if key in questions and not nomination:
                 accepted.setdefault(key, skip)
         if "direct_target" in questions:
-            if accepted["direct_target"] == "plan":
+            if accepted.get("direct_target") == "plan":
                 self.metric("direct_target_missing", 1)
-            elif accepted.get("direct_scope") != "single":
+            elif accepted.get("direct_scope") not in {"single", "outcome"}:
                 self.metric("direct_scope_other", 1)
             elif (
                 state.get("source") == "typed"
+                and accepted.get("direct_target")
                 and "intent" in questions
                 and "intent" not in accepted
                 and set(questions["intent"]["criteria"]) == {"command", "left", "right", "up", "down"}
@@ -140,11 +218,11 @@ class DesktopModels(Models):
             # to a fresh constrained review with the original evidence, never
             # straight to dispatch. Native restrictions remain independent.
             for key, vote in list(accepted.items()):
-                if key.startswith("scope_a") and vote != "routine":
+                if key.startswith("scope_a") and vote not in {"routine", "purchase", "admin"}:
                     self.metric("scope_deferred", 1)
                 elif (key.startswith("check_a") or key == "safe") and vote != "allow":
                     self.metric("safety_deferred", 1)
-                elif key in {"release", "accurate", "trim"} and vote != "yes":
+                elif key == "accurate" and vote != "yes":
                     self.metric("semantic_deferred", 1)
                 elif key == "inspect_results" and vote == "stop" and proposal.more:
                     self.metric("semantic_deferred", 1)
@@ -161,10 +239,24 @@ class DesktopModels(Models):
             ("useful", "no"),
             ("clarify", "no"),
         ):
-            if accepted.get(key) == answer and key in questions:
+            if not verify_view and accepted.get(key) == answer and key in questions:
                 accepted.pop(key)
                 if key == "pick":
                     self.metric("target_deferred", 1)
+        # A vote to launch with no named destination conflicts with an
+        # existing foreground match. Resolve the route and window together,
+        # without uploading pixels or changing an explicit destination.
+        conflict = (
+            bool(state.get("foreground_button"))
+            and accepted.get("intent", "command") == "command"
+            and accepted.get("direct_target") in {"button", "plan"}
+            and accepted.get("routing") == "launch"
+            and accepted.get("window") in {None, "ask", "none", state.get("front_choice")}
+        )
+        if conflict:
+            for key in ("routing", "window", "visibility", "distinction"):
+                accepted.pop(key, None)
+            self.metric("route_conflict", 1)
         # A window and the reason for picking it are one decision. A partial
         # vote can leave the reasoner with no window labels, or confuse an
         # ordinal inside the document with the order of application windows.
@@ -190,7 +282,30 @@ class DesktopModels(Models):
                 for key in ("window", "visibility", "distinction"):
                     accepted.pop(key, None)
                 self.metric("window_deferred", 1)
-        pending = {k: q for k, q in questions.items() if k not in accepted}
+        # Ignore only heads for incompatible operations. A missing vote for
+        # the nominated operation must still be resolved with its evidence.
+        required = {
+            "edit": {"table_field", "table_literal"},
+            "range": {"table_span", "table_style", "table_extent"},
+            "tool": {"table_tool", "table_extent"},
+            "button": {"button_goal"},
+        }.get(nomination or accepted.get("direct_target"), set())
+        if (
+            accepted.get("direct_scope") == "other"
+            or accepted.get("intent", "command") != "command"
+            or accepted.get("table_extent") == "multiple"
+            or (accepted.get("table_tool") == "none" and accepted.get("direct_target") == "tool")
+        ):
+            required = set()
+        dependent = {k for k in questions if k.startswith("table_") or k == "button_goal"}
+        for key in dependent:
+            if key not in required:
+                accepted.pop(key, None)
+        pending = {
+            k: q
+            for k, q in questions.items()
+            if k not in accepted and (k not in dependent or k in required)
+        }
         if proposal and (chosen := accepted.get("pick")):
             # A concluded choice cannot be changed by resolving a different
             # alternative's scope. Keep all requirements for the chosen step.
@@ -214,7 +329,8 @@ class DesktopModels(Models):
         if not pending:
             return accepted
         if (
-            pending.keys() == {"routing"}
+            not conflict
+            and pending.keys() == {"routing"}
             and set(pending["routing"]["criteria"]) == {"launch", "navigate", "general"}
             and ("intent" in accepted or state.get("source") == "typed")
         ):
@@ -223,6 +339,8 @@ class DesktopModels(Models):
             # Never spend a second call asking it whether to call itself.
             self.metric("routing_to_planner", 1)
             return accepted | {"routing": "general"}
+        for reason in sorted({escalation_reason(key) for key in pending}):
+            self.metric("escalate_" + reason, 1)
         self.metric("reasoning_escalation", 1)
         started = time.monotonic()
         try:

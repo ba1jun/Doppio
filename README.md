@@ -87,7 +87,7 @@ See the [architecture](docs/architecture.md) and [session protocol](docs/protoco
 |---|---|
 | Observe | ScreenCaptureKit requests up to 20 frames per second. While the controller acknowledges one frame, the Mac keeps only the newest waiting frame. |
 | Decide | Jev can select a visible control directly. The [desktop controller](docs/backend.md#decision-recovery) gives it up to 1.4 seconds for text or 2.5 seconds with an image. Terra resolves uncertain choices and plans multi-step work. |
-| Act | The Mac checks the window, target and permissions before input. The controller uses fresh screen evidence to decide what to do next. Routine edits can stay silent. |
+| Act | The Mac checks the window, target and permissions before input. For exact formatting it verifies the selected range before applying a style. For a requested result the controller checks fresh evidence across steps. A request for one click stops after that click. |
 | Interrupt | Speech recognition continues during playback. A new utterance cancels pending work and queued audio. The controller ignores late results from the interrupted turn. |
 
 ## Quick start
@@ -161,7 +161,7 @@ Use `DOPPIO_CONFIG` and `DOPPIO_ENV` to override file locations. See [model serv
 make doctor && make run
 ```
 
-`make doctor` checks configuration offline. `make run` builds the Mac app on first use. Allow **Accessibility** and **Screen & System Audio Recording**, then click **Continue**. Turn off **Settings → General → Speak** if you have no speech service.
+`make doctor` checks configuration offline. `make run` builds the Mac app on first use. Allow **Accessibility** and **Screen & System Audio Recording** in macOS. Setup closes automatically when both are available. Authenticate only in macOS if prompted. Turn off **Settings → General → Speak** if you have no speech service.
 
 <p align="center">
   <img src="docs/assets/idle.png" width="252" alt="Type a command or turn on the microphone">
@@ -169,7 +169,11 @@ make doctor && make run
   <img src="docs/assets/compact.png" width="138" alt="Compact companion">
 </p>
 
-Type **Open Calculator** and press Return. Then try **Circle the clear button.** Doppio can ask for missing details or request a typed or spoken confirmation before a consequential action. For guidance only, turn off **Settings → Desktop → Run routine actions**.
+Type **Open Calculator** and press Return. Then try **Circle the clear button.** Doppio asks for missing details. With control enabled, verified requests can replace content, send messages or change account settings without a second prompt. Only purchases, payments and administrator-level system changes require [typed or spoken confirmation](docs/safety.md#confirming-consequential-actions). For guidance only, turn off **Settings → Desktop → Run routine actions**.
+
+An explicit request for one press ends after that press. For a requested result, Doppio can inspect a dialog and review the next step. If the view changes during verification, Doppio can check the result once more without repeating the action. In supported focused editors, it can select a unique visible passage from your instruction and check its formatting. A visible formatting toggle can help when the editor omits style attributes. If the range or style is still unclear, Doppio stops.
+
+If window capture starts but no frame arrives within four seconds, Doppio pauses. Your draft stays in the bar. Check [window sharing](docs/windows.md) and submit again when ready.
 
 > [!IMPORTANT]
 > Sharing starts automatically after setup. Check the window badge before entering a request. A clear Finder desktop can include desktop icons. Screen content and instructions may reach your providers and incur charges. The microphone starts off. Choose **Pause Doppio** to stop sharing and listening, or press **Escape twice** to end the session. [Privacy and controls](docs/safety.md)
@@ -229,7 +233,7 @@ Restart Doppio, enable **Speak** and click the microphone. Try **Show your repli
 
 We welcome contributions to window targeting, interruption testing, app integrations and latency measurement.
 
-Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and JavaScript or `make test-mac` for Swift. For a bug report, include the app version, a reproducible step and what you expected to see. Leave out keys, private screenshots and conversation logs.
+Start with the [developer guide](AGENTS.md). Run `make test-core` for Python and JavaScript or `make test-mac` for Swift. Use `make test-interaction` for offline controller and native input regressions. It builds a separate test executable and leaves the signed app untouched. See [testing with a pinned app](docs/deployment.md#permission-identity-during-development). For a bug report, include the app version, a reproducible step and what you expected to see. Leave out keys, private screenshots and conversation logs.
 
 [Python controller](docs/backend.md) · [Mac companion](docs/interface.md) · [App integrations](docs/adapters/README.md) · [Benchmarks](benchmark/README.md) · [Create an avatar](skills/create-avatar/SKILL.md)
 

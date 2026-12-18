@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, Mock
 from pydantic import ValidationError
 
 from doppio.adapters.desktop import NativeDesktop
-from doppio.domain.decisions import Rejected
-from doppio.domain.events import MESSAGES, Observation, Receipt
+from doppio.domain.decisions import Rejected, UnverifiedReaction
+from doppio.domain.events import MESSAGES, Controls, Observation, Receipt
 from doppio.runtime import Session
 from tests.test_backend import config, plan
 
@@ -57,6 +57,34 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
     async def drain(self):
         for _ in range(8):
             await asyncio.sleep(0)
+
+    async def test_result_recheck_shares_one_budget_with_the_latest_scan(self):
+        metric = Mock()
+        desktop = NativeDesktop(Mock(), metric, Mock(), lambda: True)
+        frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="changed")
+        desktop.observe(frame)
+        labels = Controls(event="controls", epoch=1, window="w", seq=1, items=[])
+        desktop.labels(labels)
+        with self.assertRaises(UnverifiedReaction):
+            await desktop.visible_controls(budget=0.01, quiet=1)
+        metric.assert_any_call("goal_unsettled", 1)
+        desktop.emit.assert_not_called()
+
+    async def test_result_recheck_follows_a_repaint_and_ignores_heartbeats(self):
+        desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
+        frame = Observation(event="frame", epoch=1, seq=1, window="w", app="test", image="changed")
+        desktop.observe(frame)
+        waiting = asyncio.create_task(desktop.visible_controls(budget=0.5, quiet=0.02))
+        await asyncio.sleep(0)
+        desktop.observe(frame.model_copy(update=dict(seq=2, image="final")))
+        desktop.labels(Controls(event="controls", epoch=1, window="w", seq=2, items=[]))
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())
+        desktop.observe(frame.model_copy(update=dict(seq=3, image="")))
+        await waiting
+        self.assertEqual(desktop.frame.image, "final")
+        self.assertNotIn("scan_timeout", [call.args[0] for call in desktop.metric.call_args_list])
+        desktop.emit.assert_not_called()
 
     async def start(self, first=None, *, more=True):
         first = first or plan("click", x=0.1, y=0.2)
@@ -175,6 +203,68 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.history)
         self.assertTrue(self.output("error"))
 
+    async def test_review_pixel_rejection_is_diagnosed_and_never_retried(self):
+        await self.start()
+        self.ack(posted=None, result="Review image changed")
+        await self.drain()
+        self.policy.metric.assert_any_call("review_image", 1)
+        self.policy.metric.assert_any_call("receipt_stale", 1)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertTrue(self.output("error"))
+
+    async def test_text_binding_reason_preserves_aggregate_and_stops(self):
+        await self.start()
+        self.ack(posted=None, result="Text focus unavailable")
+        await self.drain()
+        self.policy.metric.assert_any_call("text_focus", 1)
+        self.policy.metric.assert_any_call("text_unavailable", 1)
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertTrue(self.output("error"))
+
+    async def test_style_failure_is_distinct_from_editor_focus_and_never_repeats(self):
+        await self.start()
+        self.ack(posted=None, result="Style state unavailable")
+        await self.drain()
+        self.policy.metric.assert_any_call("style_unavailable", 1)
+        self.policy.metric.assert_any_call("text_unavailable", 1)
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_outcome_wait_tracks_the_last_distinct_paint_and_rechecks_ownership(self):
+        for mode in ("stable", "return", "revoked"):
+            sent = []
+            desktop = NativeDesktop(
+                lambda _, sent=sent, **data: sent.append(data), Mock(), Mock(), lambda: True
+            )
+            first = Observation(
+                event="frame", epoch=1, seq=1, app="test", window="w", image="before", captured_at_ns=100
+            )
+            desktop.observe(first)
+            before = desktop.frame
+            task = asyncio.create_task(desktop.dispatch({"op": "key", "key": "v"}, before))
+            await self.drain()
+            desktop.receive(
+                Receipt(event="receipt", id=sent[0]["id"], epoch=1, result="ok", posted_at_ns=200)
+            )
+            await task
+            desktop.observe(first.model_copy(update=dict(seq=2, image="transition", captured_at_ns=210)))
+            waiting = asyncio.create_task(desktop.settle(before, quiet=0.035, response_budget=0.25))
+            await self.drain()
+            self.assertFalse(waiting.done())
+            if mode == "return":
+                desktop.observe(first.model_copy(update=dict(seq=3, window="other", image="different")))
+            if mode == "revoked":
+                desktop.revoke()
+            desktop.observe(first.model_copy(update=dict(seq=4, image="finished", captured_at_ns=250)))
+            desktop.observe(first.model_copy(update=dict(seq=5, image="", captured_at_ns=300)))
+            if mode == "stable":
+                frame = await waiting
+                self.assertEqual((frame.image, frame.captured_at_ns), ("finished", 250))
+            else:
+                with self.assertRaises(Rejected):
+                    await waiting
+            self.assertEqual(len(sent), 1)
+
     async def test_window_switch_and_back_invalidates_ordinary_click(self):
         await self.start()
         self.frame(2, "other", 210, window="other")
@@ -284,6 +374,43 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertNotIn("work", self.session.jobs)
         self.assertFalse(self.output("error"))
+
+    async def test_only_an_already_verified_range_can_skip_a_repaint_for_styling(self):
+        for posted, info, require_change, eligible in [
+            (None, "Exact selection verified.", False, True),
+            (200, "Exact selection verified.", False, False),
+            (None, "Exact selection verified.", True, False),
+            (None, "Text selected", False, False),
+        ]:
+            sent = []
+            desktop = NativeDesktop(
+                lambda _, sent=sent, **data: sent.append(data), Mock(), Mock(), lambda: True
+            )
+            frame = Observation(
+                event="frame", epoch=1, seq=1, app="editor", window="a", image="reviewed"
+            )
+            desktop.observe(frame)
+            before = desktop.frame
+            task = asyncio.create_task(desktop.dispatch({"op": "select_text", "text": "Orbit"}, before))
+            await self.drain()
+            desktop.receive(
+                Receipt(
+                    event="receipt",
+                    id=sent[0]["id"],
+                    epoch=1,
+                    result="ok",
+                    posted_at_ns=posted,
+                    info=info,
+                )
+            )
+            await task
+            desktop.observe(frame.model_copy(update={"seq": 2, "image": ""}))
+            settle = desktop.settle(before, require_change=require_change, response_budget=0.01)
+            if eligible:
+                self.assertTrue(before.same_view(await settle))
+            else:
+                with self.assertRaises(Rejected):
+                    await settle
 
     async def test_focus_readback_cannot_confirm_typing_or_another_application(self):
         for action, app in [

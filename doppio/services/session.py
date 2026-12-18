@@ -70,6 +70,7 @@ class SessionController:
             policy, self.state, self.scheduler, record, config.asr.wire == "batch", self.desktop
         )
         self.confirmation: PendingQuestion | None = None
+        self._spoken_review: str | None = None
         self.microphone = VoiceInput(
             self.emit,
             self.record,
@@ -160,6 +161,7 @@ class SessionController:
 
     def revoke(self, *, takeover: int = 0) -> None:
         self.confirmation = None
+        self._spoken_review = None
         if "work" in self.jobs and not self.jobs["work"].done():
             self.record("work_cancelled", 1)
         self.turn += 1
@@ -217,7 +219,9 @@ class SessionController:
                 return
             self.confirmation = PendingQuestion(msg.id)
             self.scheduler.cancel("tts")
-            if self.settings.voice:
+            # Re-arm recognition after clarification without speaking the proposal twice.
+            if self.settings.voice and self._spoken_review != msg.id:
+                self._spoken_review = msg.id
                 self._speak(msg.question)
         elif held and held.id == msg.id:
             self._close_question()
@@ -292,6 +296,7 @@ class SessionController:
                 self.state.destination = ""
                 self.state.task_window = None
                 self.desktop.controls.clear()
+                self.desktop.shortcut_scope = None
                 self.desktop.service = None
                 self.revoke(takeover=msg.serial)
                 if self.state.marks:
@@ -404,8 +409,27 @@ class SessionController:
         )
         started = time.monotonic()
         origin = self.frame
+        awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
         intent, route, direct = await self.intents.resolve_turn(text, source)
         self.check_current()
+        if (
+            awaiting_controls
+            and self.settings.continuous
+            and route
+            and route.choice == "ask"
+            and origin
+            and origin.foreground
+            and origin.same_surface(self.frame)
+            and route.entries == self.desktop.windows
+            and (self.desktop.controls or self.desktop.shortcut_scope)
+        ):
+            # A cold scan finished during routing. Reconsider an unresolved
+            # window once with the new evidence. Never redirect a bound turn.
+            self.record("routing_refreshed", 1)
+            intent, route, direct = await self.intents.resolve_turn(text, source)
+            self.check_current()
+            if not origin.same_surface(self.frame):
+                raise Rejected("Window changed while identifying the task.")
         self.record("intent_ms", (time.monotonic() - started) * 1000)
         self.record(
             "intent_" + intent
