@@ -5,6 +5,32 @@ on:
 permissions:
   contents: read
 jobs:
+  readme:
+    name: README policy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the PR author's access for main README changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          # The first parent of GitHub's test merge is the PR's base commit.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- README.md README.zh-CN.md)
+          if [[ -z "$changed" ]]; then
+            exit 0
+          fi
+
+          # GitHub's legacy permission field maps Maintain to Write.
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$PR_AUTHOR/permission" --jq '.role_name')
+          if [[ "$role" != maintain && "$role" != admin ]]; then
+            echo "::error::Only PR authors with Maintain or Admin access can change README.md or README.zh-CN.md at the repository root."
+            exit 1
+          fi
   core:
     runs-on: ubuntu-latest
     steps:

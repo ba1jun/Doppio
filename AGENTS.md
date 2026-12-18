@@ -29,7 +29,7 @@ Doppio is a full-duplex desktop agent. Implement capabilities that generalize ac
 | Release | Run `make test`, `make test-protocol` and `make candidate`. Review the [release checklist](docs/acceptance.md). Keep the dependency locks, template, notices, signature verification and ZIP audit. |
 | Explicit live checks | `make probe`, `make live`, `make live-mac`, `make live-edit` and `make speech` contact real services and can incur charges. See [evaluation](benchmark/README.md). |
 
-Format only files you changed with `.venv/bin/ruff format` or `xcrun swift-format format --in-place`. Update affected guides and keep [English](README.md) and [Simplified Chinese](README.zh-CN.md) aligned. For host tests use disposable documents and consented accounts. Any live microphone transmission needs explicit consent and a private room. Keep device and live tests out of default CI.
+Format only files you changed with `.venv/bin/ruff format` or `xcrun swift-format format --in-place`. Update affected guides. Only [PR authors with Maintain or Admin access](CONTRIBUTING.md#open-a-pull-request) may change the top-level [English](README.md) and [Simplified Chinese](README.zh-CN.md) READMEs. Keep them aligned. All other docs and READMEs are open to contributions. For host tests use disposable documents and consented accounts. Any live microphone transmission needs explicit consent and a private room. Keep device and live tests out of default CI.
 
 ## Release hygiene
 
