@@ -6,19 +6,34 @@ import XCTest
 /// A disposable rich-text document. No windows, event posting or pasteboard.
 private final class LocalDocument: RangeEditor {
   let content = NSMutableAttributedString(string: "🌙 Orbit draft", attributes: [.underlineStyle: 0])
-  var selection: NSRange? = NSRange(location: 0, length: 0)
+  private var range: NSRange? = NSRange(location: 0, length: 0)
+  var lag = 0
+  var selection: NSRange? {
+    get {
+      if lag > 0 && range?.length != 0 {
+        lag -= 1
+        return nil
+      }
+      return range
+    }
+    set { range = newValue }
+  }
+  var selections = 0
   var selectionOffset = 0
   var focused = true
   var acknowledge = true
+  var postedReadbacks: [Bool?] = []
   var posts = 0
   func current(_ span: FieldRevision.Span) -> Bool {
     focused && span.matches((content.string as NSString).substring(with: span.range))
   }
   func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
-    style.state(content.attributedSubstring(from: span.range))
+    if posts > 0, !postedReadbacks.isEmpty { return postedReadbacks.removeFirst() }
+    return style.state(content.attributedSubstring(from: span.range))
   }
   func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
     guard valid() else { throw Failure("Revoked") }
+    selections += 1
     selection = NSRange(location: span.range.location + selectionOffset, length: span.range.length)
     return 12
   }
@@ -28,6 +43,35 @@ private final class LocalDocument: RangeEditor {
       content.addAttribute(.underlineStyle, value: style.enabled ? 1 : 0, range: selection)
     }
     return 34
+  }
+}
+
+/// Exercise the production selection and style state machine on an actual
+/// AppKit document without injecting system-wide key or pointer events.
+@MainActor private final class TextViewDocument: @preconcurrency RangeEditor {
+  let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 155))
+  var selections = 0
+  var posts = 0
+  var selection: NSRange? { view.accessibilitySelectedTextRange() }
+  func current(_ span: FieldRevision.Span) -> Bool {
+    guard let text = view.accessibilityAttributedString(for: span.range) else { return false }
+    return span.matches(text.string)
+  }
+  func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
+    guard let text = view.accessibilityAttributedString(for: span.range) else { return nil }
+    return style.readback(
+      span, text: text, richText: { self.view.accessibilityRTF(for: span.range) }, indicator: nil)
+  }
+  func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64 {
+    guard valid() else { throw Failure("Revoked") }
+    selections += 1
+    view.setAccessibilitySelectedTextRange(span.range)
+    return HostClock.nowNS
+  }
+  func post(_ style: ExactText.Style) throws -> UInt64 {
+    posts += 1
+    view.underline(nil)
+    return HostClock.nowNS
   }
 }
 
@@ -122,6 +166,31 @@ final class ExactTextTests: XCTestCase {
     XCTAssertTrue(permitted(nil, CGRect(x: 18, y: 26, width: 22, height: 18), writable: false))
   }
 
+  func testFragmentProofChecksBothHalvesAtGraphemeBoundaries() {
+    let text = "🌙e\u{301}世界"
+    let range = NSRange(location: 9, length: text.utf16.count)
+    let field = CGRect(x: 0, y: 0, width: 180, height: 60)
+    let first = CGRect(x: 80, y: 0, width: 40, height: 20)
+    let second = CGRect(x: 10, y: 30, width: 40, height: 20)
+    func verify(_ last: CGRect?, owner: Bool = true) -> Bool {
+      EditorText.visibleFragments(
+        range, text: text, field: field, window: field,
+        bounds: { part in
+          if part.location == 9 {
+            XCTAssertEqual(part.length, 4)
+            return first
+          }
+          XCTAssertEqual(part, NSRange(location: 13, length: 2))
+          return last
+        }, owns: { first.contains($0) || owner })
+    }
+    XCTAssertTrue(verify(second))
+    XCTAssertFalse(verify(nil))
+    XCTAssertFalse(verify(second, owner: false))
+    XCTAssertFalse(verify(second.offsetBy(dx: -20, dy: 0)))
+    XCTAssertFalse(verify(.zero))
+  }
+
   func testPreselectionMustHaveExactRangeBytesAndNoConflictingEvidence() {
     XCTAssertTrue(EditorText.matches(span, read: nil, selected: span.range, selectedText: "Orbit"))
     XCTAssertFalse(EditorText.matches(span, read: nil, selected: spanZero, selectedText: "Orbit"))
@@ -195,26 +264,173 @@ final class ExactTextTests: XCTestCase {
   private var spanZero: NSRange { NSRange(location: 0, length: 5) }
 
   func testFocusNeedsAnUninterruptedForegroundEditorOrItsVerifiedContainer() {
-    func accepts(
-      same: Bool = false, page: Bool = false, panel: Bool = false,
-      active: Bool = true, front: Bool = true
-    ) -> Bool {
-      FocusedEditor.acceptsFocus(
-        sameEditor: same, samePage: page, ownPanel: panel,
-        active: active, front: front)
+    func resolve(_ owner: EditorFocus.SystemOwner, active: Bool = true, front: Bool = true)
+      -> EditorFocus
+    {
+      EditorFocus.resolve(owner, front: front, sameField: true, active: active)
     }
-    XCTAssertTrue(accepts(same: true))
-    XCTAssertTrue(accepts(panel: true))
-    XCTAssertTrue(accepts(page: true))
-    XCTAssertFalse(accepts())
-    XCTAssertFalse(accepts(page: true, active: false))
-    XCTAssertFalse(accepts(panel: true, active: false))
-    XCTAssertFalse(accepts(same: true, front: false))
-    XCTAssertFalse(accepts(panel: true, front: false))
+    XCTAssertEqual(resolve(.editor), .ready)
+    XCTAssertEqual(resolve(.editor, front: false), .frontChanged)
+    for source in [EditorFocus.SystemOwner.document, .window, .companion] {
+      XCTAssertEqual(resolve(source), .ready)
+      XCTAssertEqual(resolve(source, active: false), .inactive)
+      XCTAssertEqual(resolve(source, front: false), .frontChanged)
+      XCTAssertEqual(
+        EditorFocus.resolve(source, front: true, sameField: false, active: true), .editorChanged)
+    }
+    XCTAssertEqual(resolve(.unrelated), .otherControl)
+    XCTAssertEqual(resolve(.foreign), .foreign)
     for role in ["AXLink", "AXButton", "AXTextField", "AXWebArea", "AXSecureTextField"] {
       XCTAssertFalse(DoubleClick.acceptsChild(role, hasAction: false))
     }
     XCTAssertTrue(DoubleClick.acceptsChild("AXStaticText", hasAction: false))
+  }
+
+  func testFocusHandoffKeepsTheOriginalFieldAndStopsAtConflictingEvidence() async throws {
+    var samples: [EditorFocus] = [.inactive, .ready]
+    try await EditorFocus.awaitHandoff { samples.removeFirst() }
+    XCTAssertTrue(samples.isEmpty)
+    for conflict in [EditorFocus.editorChanged, .foreign, .otherControl, .frontChanged] {
+      samples = [.inactive, conflict, .ready]
+      do {
+        try await EditorFocus.awaitHandoff { samples.removeFirst() }
+        XCTFail("A later match cannot rescue a different target")
+      } catch let failure as Failure {
+        XCTAssertEqual(failure.message, conflict.failure?.message)
+      }
+      XCTAssertEqual(samples, [.ready])
+    }
+  }
+
+  func testFocusHandoffIsBoundedAndCancellable() async {
+    var polls = 0
+    do {
+      try await EditorFocus.awaitHandoff {
+        polls += 1
+        return .inactive
+      }
+      XCTFail("Unconfirmed focus")
+    } catch {
+      XCTAssertEqual((error as? Failure)?.message, "Text editor inactive")
+      XCTAssertLessThanOrEqual(polls, 5)
+    }
+    let task = Task {
+      try await EditorFocus.awaitHandoff { .inactive }
+    }
+    task.cancel()
+    do {
+      try await task.value
+      XCTFail("Cancelled focus wait succeeded")
+    } catch {
+      XCTAssertTrue(error is CancellationError)
+    }
+  }
+
+  func testPreflightWaitsForMissingEvidenceButNeverRetriesAConflict() async throws {
+    let style = try ExactText.Style(styleData)
+    var samples: [NSAttributedString?] = [
+      nil, NSAttributedString(string: "Orbit"),
+      NSAttributedString(string: "Orbit", attributes: [.underlineStyle: 0]),
+    ]
+    let state = try await EditorText.awaitEvidence("Missing") {
+      try style.preflight(span, text: samples.removeFirst()) { nil }
+    }
+    XCTAssertFalse(state)
+    XCTAssertTrue(samples.isEmpty)
+    var attempts = 0
+    do {
+      _ = try await EditorText.awaitEvidence("Missing") {
+        attempts += 1
+        return try style.preflight(span, text: NSAttributedString(string: "Other")) { nil }
+      }
+      XCTFail("Changed selection was accepted")
+    } catch let failure as Failure {
+      XCTAssertEqual(failure.message, "Style state unavailable")
+    }
+    XCTAssertEqual(attempts, 1)
+  }
+
+  func testPreflightRejectsMixedInteractiveOrConflictingEvidenceInOneSample() throws {
+    let style = try ExactText.Style(styleData)
+    let mixed = NSMutableAttributedString(string: "Orbit")
+    mixed.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 1, length: 2))
+    let linked = NSAttributedString(string: "Orbit", attributes: [.link: "example"])
+    for value in [mixed, linked] {
+      XCTAssertThrowsError(try style.preflight(span, text: value) { nil })
+    }
+    let font = [
+      kAXFontNameKey.takeUnretainedValue() as String: "Helvetica" as Any,
+      kAXFontSizeKey.takeUnretainedValue() as String: 12,
+    ]
+    let plain = NSAttributedString(
+      string: "Orbit",
+      attributes: [
+        .init(kAXFontTextAttribute.takeUnretainedValue() as String): font
+      ])
+    var reads = 0
+    XCTAssertThrowsError(
+      try style.preflight(span, text: plain) {
+        reads += 1
+        return reads == 1 ? Data([0]) : nil
+      })
+    XCTAssertEqual(reads, 1)
+    let known = NSAttributedString(string: "Orbit", attributes: [.underlineStyle: 1])
+    XCTAssertEqual(
+      try style.preflight(span, text: known) {
+        XCTFail("Explicit native state should not need RTF")
+        return nil
+      }, true)
+  }
+
+  func testLayoutPreflightWaitsForGeometryAndRejectsConflictingOwnership() async throws {
+    let window = CGRect(x: 0, y: 0, width: 800, height: 500)
+    let field = CGRect(x: 30, y: 20, width: 500, height: 80)
+    let glyph = CGRect(x: 90, y: 40, width: 45, height: 18)
+    func ready(
+      _ box: CGRect?, direct: Bool = false, visible: NSRange? = nil,
+      owner: Bool = true, part: CGRect? = nil
+    ) throws -> Bool {
+      try EditorText.layoutReady(
+        span.range, text: "Orbit", visible: visible, glyph: box, field: field,
+        window: window, direct: direct, bounds: { _ in part }, owns: { _ in owner })
+    }
+    var samples: [CGRect?] = [nil, glyph]
+    let found = try await EditorText.awaitEvidence("Missing") {
+      try ready(samples.removeFirst()) ? true : nil
+    }
+    XCTAssertTrue(found)
+    XCTAssertTrue(samples.isEmpty)
+    XCTAssertFalse(try ready(nil, part: glyph))
+    XCTAssertFalse(try ready(nil, direct: true))
+    XCTAssertTrue(try ready(nil, direct: true, part: glyph))
+    XCTAssertThrowsError(try ready(glyph.offsetBy(dx: 0, dy: 120), direct: true, part: glyph))
+    XCTAssertThrowsError(try ready(nil, direct: true, visible: NSRange(location: 4, length: 3)))
+    XCTAssertThrowsError(try ready(glyph, direct: true, owner: false, part: glyph))
+    XCTAssertThrowsError(try ready(nil, direct: true, owner: false, part: glyph))
+  }
+
+  func testMissingLayoutWaitIsBoundedAndCancellable() async {
+    var reads = 0
+    do {
+      let _: Bool = try await EditorText.awaitEvidence("Missing") {
+        reads += 1
+        return nil
+      }
+      XCTFail("Missing layout succeeded")
+    } catch {
+      XCTAssertEqual((error as? Failure)?.message, "Missing")
+      XCTAssertTrue((1...4).contains(reads))
+    }
+    let task = Task {
+      let _: Bool = try await EditorText.awaitEvidence("Missing") { nil }
+    }
+    task.cancel()
+    do {
+      try await task.value
+      XCTFail("Cancelled layout wait succeeded")
+    } catch {
+      XCTAssertTrue(error is CancellationError)
+    }
   }
 
   func testToolbarEvidenceNeedsAnExactCommandAndBinaryState() {
@@ -253,6 +469,9 @@ final class ExactTextTests: XCTestCase {
 
   func testToolbarAndAttributedReadbacksMustAgreeOnTheSelectedLiteral() throws {
     let style = try ExactText.Style(styleData)
+    let exact = try XCTUnwrap(FieldRevision.Span(start: 0, text: "cafe\u{301}"))
+    let normalized = NSAttributedString(string: "café", attributes: [.underlineStyle: 1])
+    XCTAssertNil(style.readback(exact, text: normalized, richText: { nil }, indicator: true))
     let word = NSMutableAttributedString(string: "Orbit", attributes: [.underlineStyle: 1])
     XCTAssertNil(style.readback(span, text: word, richText: { nil }, indicator: false))
     XCTAssertEqual(style.readback(span, text: word, richText: { nil }, indicator: true), true)
@@ -294,6 +513,50 @@ final class ExactTextTests: XCTestCase {
     XCTAssertEqual(style.state(cleared) { field.accessibilityRTF(for: range) }, false)
   }
 
+  @MainActor func testAppKitFormattingPreservesBothNeighborsFromCaretOrSelection() async throws {
+    _ = NSApplication.shared
+    let style = try ExactText.Style(styleData)
+    for literal in ["Orbit", "月光", "हवा", "cafe\u{301}"] {
+      for preselected in [false, true] {
+        do {
+          let editor = TextViewDocument()
+          let field = editor.view
+          field.isRichText = true
+          let before = "🌙 " + literal + " draft"
+          field.string = before
+          let range = try ExactText.unique(
+            literal, visible: before, start: 0, total: before.utf16.count)
+          let span = try XCTUnwrap(FieldRevision.Span(start: range.location, text: literal))
+          let initial = preselected ? range : NSRange(location: 0, length: 0)
+          field.setSelectedRange(initial)
+          _ = try await ExactText.apply(
+            editor, span: span, initial: initial, style: nil, prior: nil
+          ) { true }
+          XCTAssertEqual(field.selectedRange(), range)
+          XCTAssertEqual(editor.selections, preselected ? 0 : 1)
+          for prior in [false, true] {
+            _ = try await ExactText.apply(
+              editor, span: span, initial: range, style: style, prior: prior
+            ) { true }
+            XCTAssertEqual(field.selectedRange(), range)
+            XCTAssertEqual(editor.posts, 1)
+            XCTAssertTrue(before.utf8.elementsEqual(field.string.utf8))
+            for i in 0..<field.attributedString().length {
+              let value =
+                field.attributedString().attribute(.underlineStyle, at: i, effectiveRange: nil)
+                as? Int
+              XCTAssertEqual(value ?? 0, NSLocationInRange(i, range) ? 1 : 0)
+            }
+          }
+        } catch let problem as Failure {
+          XCTFail(
+            "case \(literal.utf16.count), existing range \(preselected) failed with \(problem.message)"
+          )
+        }
+      }
+    }
+  }
+
   @MainActor func testVerifiedRangeOnlyAndDesiredStateIsIdempotent() async throws {
     let editor = LocalDocument()
     let before = editor.content.string
@@ -321,6 +584,49 @@ final class ExactTextTests: XCTestCase {
       XCTAssertEqual(
         editor.content.attribute(.underlineStyle, at: i, effectiveRange: nil) as? Int,
         NSLocationInRange(i, span.range) ? 1 : 0)
+    }
+  }
+
+  @MainActor func testLaggingRangeReadbackPollsWithoutAnotherSelection() async throws {
+    let editor = LocalDocument()
+    editor.lag = 2
+    let result = try await ExactText.apply(
+      editor, span: span, initial: editor.selection!, style: nil, prior: nil
+    ) { true }
+    XCTAssertEqual(result.0, "Exact selection verified.")
+    XCTAssertEqual(editor.selections, 1)
+    XCTAssertEqual(editor.selection, span.range)
+    XCTAssertEqual(editor.posts, 0)
+  }
+
+  @MainActor func testRevocationDuringDelayedReadbackStopsWithoutRetry() async throws {
+    let editor = LocalDocument()
+    editor.lag = 2
+    do {
+      _ = try await ExactText.apply(
+        editor, span: span, initial: editor.selection!, style: nil, prior: nil
+      ) { editor.lag == 2 }
+      XCTFail("Readback after revocation")
+    } catch {
+      XCTAssertEqual(editor.selections, 1)
+      XCTAssertEqual(editor.posts, 0)
+    }
+  }
+
+  @MainActor func testRevertedStyleReadingCannotVerifyOrPostAgain() async throws {
+    let editor = LocalDocument()
+    editor.selection = span.range
+    editor.acknowledge = false
+    editor.postedReadbacks = [true, false, true, true]
+    let style = try ExactText.Style(styleData)
+    do {
+      _ = try await ExactText.apply(
+        editor, span: span, initial: span.range, style: style, prior: false
+      ) { true }
+      XCTFail("One transient style value must not prove completion")
+    } catch is Failure {
+      XCTAssertEqual(editor.posts, 1)
+      XCTAssertEqual(editor.postedReadbacks.count, 2)
     }
   }
 
