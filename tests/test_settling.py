@@ -99,6 +99,25 @@ class SettleRaces(unittest.IsolatedAsyncioTestCase):
         desktop.revoke()
         self.assertTrue(changed.is_set())
 
+    async def test_incomplete_scan_retires_review_even_if_identical_controls_return(self):
+        desktop = self.session.desktop
+        items = [dict(id="a" * 16, role="AXButton", label="Next", modal=True, enabled=True)]
+        self.send("controls", window="w", seq=1, items=items)
+        revision = desktop.control_revision
+        self.assertTrue(desktop.modal_active)
+        pending = asyncio.create_task(read_current(desktop, asyncio.sleep(5, result={"safe": "allow"})))
+        await self.drain()
+        self.frame(2, "")
+        self.send("controls", window="w", seq=2, items=[], incomplete=True)
+        self.assertFalse(desktop.modal_active)
+        self.assertTrue(desktop.frame.controls_incomplete)
+        self.assertGreater(desktop.control_revision, revision)
+        self.frame(3, "")
+        self.send("controls", window="w", seq=3, items=items)
+        self.assertTrue(desktop.modal_active)
+        self.assertFalse(desktop.frame.controls_incomplete)
+        self.assertIsNone(await asyncio.wait_for(pending, 1))
+
     async def test_concurrent_completed_denial_survives_invalidation(self):
         desktop = NativeDesktop(Mock(), Mock(), Mock(), lambda: True)
 

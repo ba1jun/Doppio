@@ -39,6 +39,7 @@ DECISION_SIGNALS = {
     "escalation_outcome",
     "window_deferred",
     "scan_timeout",
+    "scan_incomplete",
     "observed_change",
     "binding_failed",
     "goal_wait",
