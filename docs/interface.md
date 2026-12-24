@@ -35,6 +35,29 @@ Click the field to give the floating panel keyboard focus while the task app sta
 
 To test a physical keyboard separately, run `DOPPIO_KEYBOARD_TEST=1 swift test --package-path mac --filter CommandFieldTests.testPhysicalKeyboard`. Click the centered test field, type a few letters and press Return within two minutes. This opens the production bar with isolated capture, activity and audio objects. No controller receives the text. App-targeted automated keystrokes alone cannot verify physical focus.
 
+## Pausing a task and returning to it
+
+Click the checklist in the expanded bar to inspect tasks without sending a command. Each row shows planning steps, proposals and the latest receipt state. An acknowledgement alone cannot establish success. **Pause**, **Resume** and **Cancel** submit the corresponding task commands. Finish editing a draft or responding to an action question before using these controls.
+
+Choose **Add note** on a task and write up to 240 characters. **Save** keeps your note and the two counts in local preferences. **Saved on this Mac** holds up to 16 notes across sessions. Use **Delete** to remove a note. Keep secrets out of notes. After a restart, check the current window and give a fresh instruction. Notes are for your reference and never go to the planner.
+
+Use the command field to manage tasks within this session. Submitting **any** command, including a list request, interrupts ongoing execution. Use the square Stop button to immediately cancel work and clear the session's task history and reminders.
+
+| Type | Result |
+|---|---|
+| `/tasks` | Show the newest tasks first, with local numbers and status. |
+| `/pause` | Set aside the foreground task or pending clarification. The microphone and window sharing keep their existing settings. |
+| `/new Explain this chart` | Set aside the previous goal and start a separate request with a fresh task context. |
+| `/resume 1` | Return to task 1 in its original foreground window. Omit the number only when there is one unfinished non-watch task. |
+| `/cancel 1` | Retire one unfinished task or reminder. Other reminders remain available. |
+| `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
+
+For example, if Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may already have affected the application. Inspect the result and give a new instruction. Doppio will not replay that action on resume.
+
+Voice intent recognition can also identify a pause, a request to list or resume tasks, a correction, an intervening task or a reminder. Use the numbered keyboard controls when several tasks are pending. Task titles and alerts appear in the local reply area and may reveal part of your request to someone viewing the screen.
+
+At most four reminders can be active. Doppio checks visible conditions on the shared foreground window while idle, using the configured visual model. A reminder can miss a brief change or a change in a hidden window. It cannot click, switch windows or confirm an operation. Pausing the session retires reminders. Ending the session, expiration and service restart discard task records.
+
 ## Action questions
 
 Verified requests can change content or send a message directly. For a purchase, payment or administrator-level system change, the bar shows an action button, **Cancel** and the details. Click the button, click the command field and type the displayed phrase, or speak it with the microphone connected. Check that the field shows focus before typing. Return and the submit arrow return focus to the task before the target is rechecked. A question expires in 30 seconds. With **Speak** enabled Doppio reads the question aloud and leaves the details on screen.

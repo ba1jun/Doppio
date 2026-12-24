@@ -18,6 +18,16 @@ The native model editor runs the same executable in offline [`model-settings` mo
 
 The `doppio.core` package owns the turn loop and workflows. Its [protocol classes](../doppio/core/ports.py) define the minimum interface for each consumer. `Policy` combines the two decision interfaces and adds plan selection. Shared implementation uses inheritance where one invariant spans multiple implementations. All typed messages, provider configurations and proposed actions derive from the [strict schema](../doppio/domain/schema.py). `Responses` and `Choices` derive from the deadline-bound [JsonProvider](../doppio/providers/http.py). Each client owns its wire payload and response semantics.
 
+## Task lifetime
+
+The [session task book](../doppio/domain/tasks.py) retains up to 16 in-memory records. A task can span several committed turns. Clarifications and explicit spoken corrections keep the same number. The single named `work` job still owns all foreground execution. A new turn revokes the previous job, playback and pending receipts before resolving the new instruction. The controller checks ownership again after asynchronous inference. Only the current job can close its task.
+
+The [task controls](../doppio/services/tasks.py) use ordinary submitted text and existing reply events. See the [command reference](interface.md#pausing-a-task-and-returning-to-it). A checkpoint contains the goal, latest revision, short memory, pending question and a local surface identity. It carries no pixels, executable plan, lease, selection proof or approval. An interrupted task that emitted a desktop proposal enters `review`, even if delivery remains unknown. Remaining work requires a new instruction. A pre-dispatch resume requires the same foreground surface and goes through fresh planning and input review. `finished` indicates the controller ended normally. Application-level success still depends on the operation's verification contract.
+
+The stdio adapter opts into `tasks` snapshots. Embedded controllers default to no snapshots. The planner counts iterations, including decisions that need no input. The controller counts proposals at dispatch. It tracks the latest pending ID separately from the task book and accepts one receipt while the ID is live. A lost or negative receipt is unconfirmed. A positive receipt acknowledges the proposal and does not establish application success. Interrupting a task with any proposal still requires review.
+
+The idle observer batches matching one-shot watches in a single visual decision. A newly registered watch can check a stable image once. Later checks require a change. Changed pixels, window replacement and a newer foreground turn invalidate pending answers. Only a positive answer completes the corresponding watch. No watch result enters desktop planning. Watch conditions can reach the visual service together with the shared frame. Task titles and conditions stay out of metrics.
+
 ## Request paths
 
 ### Decision recovery

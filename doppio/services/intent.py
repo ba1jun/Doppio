@@ -9,6 +9,7 @@ from ..core.ports import Decisions, Desktop, Metric
 from ..core.shortcuts import DirectChoices
 from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
+from ..domain.tasks import TASK_INTENTS
 from .jobs import Jobs
 
 Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
@@ -90,7 +91,7 @@ class IntentCache:
                 and not any(item["role"].endswith("Field") for item in self.desktop.controls)
             ),
         )
-        if intent in {"ignore", "cancel", "stop", "clarify"}:
+        if intent in TASK_INTENTS or intent in {"ignore", "cancel", "stop", "clarify"}:
             return intent, None, None
         return intent, route, direct if direct and direct.attempted else None
 

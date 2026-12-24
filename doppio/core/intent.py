@@ -2,6 +2,7 @@
 
 from ..domain.actions import CAPTION_ID, Mark, Open, Overlay
 from ..domain.decisions import Uncertain, question
+from ..domain.tasks import TASK_INTENTS
 from .scope import button_name
 
 
@@ -118,6 +119,8 @@ async def classify(
                 for color in ("red", "green", "blue", "white", "cream", "yellow", "black")
             }
         )
+    if source == "speech":
+        routes.update(TASK_INTENTS)
     if "content" in routes:
         hint += (
             "Distinguish an edit instruction from the words to be recorded. A request to enter "
@@ -187,7 +190,15 @@ async def classify(
         # Outside an active game lease, a brief command shares the usual
         # intent batch. Directions are local to the current surface and
         # still need independent board verification before any input.
-        if result["intent"] in {"left", "right", "up", "down", "stop", "ignore", "cancel"}:
+        if result["intent"] in TASK_INTENTS or result["intent"] in {
+            "left",
+            "right",
+            "up",
+            "down",
+            "stop",
+            "ignore",
+            "cancel",
+        }:
             return result["intent"]
         if (
             direct

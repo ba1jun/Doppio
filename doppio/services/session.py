@@ -4,21 +4,23 @@ import asyncio
 import errno
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..adapters.desktop import NativeDesktop
 from ..config import SERVICES, Config
-from ..core.agent import execute
+from ..core.agent import execute, plan_steps
 from ..core.ports import Policy, Voice
 from ..core.workflows.context import Work
 from ..domain import events
 from ..domain.actions import Overlay
 from ..domain.context import Conversation, Frame, Settings
 from ..domain.decisions import LocalAudioError, Rejected, Uncertain
+from ..domain.tasks import TASK_INTENTS, TaskBook
 from .intent import IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
 from .playback import play
+from .tasks import check_watches, command, manage
 from .voice import VoiceInput
 
 
@@ -61,6 +63,9 @@ class SessionController:
         self._closed = False
         self.settings: Settings | None = None
         self.state = Conversation()
+        self.tasks = TaskBook()
+        self.task_updates = False
+        self._task_proposal: str | None = None
         self.scheduler = Jobs(self._finished)
         self.jobs = self.scheduler.active
         self.desktop = NativeDesktop(
@@ -99,7 +104,16 @@ class SessionController:
     def marks(self) -> dict[str, dict]:
         return self.state.marks
 
+    def _publish_tasks(self) -> None:
+        if self.task_updates and self.active:
+            self.emit("tasks", items=[t.snapshot() for t in reversed(self.tasks.records.values())])
+
     def emit(self, event: str, **fields) -> None:
+        if event == "action" and self.tasks.current:
+            # Even a lost receipt leaves a possible effect. Never restore its authority.
+            self.tasks.current.proposals += 1
+            self.tasks.current.receipt = "pending"
+            self._task_proposal = fields["id"]
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:
@@ -107,6 +121,8 @@ class SessionController:
         if event == "overlay" and self.state.marks and self.frame:
             fields["window"] = self.frame.window
         self.output({"event": event, "epoch": self.epoch, "turn": self.turn, **fields})
+        if event in {"action", "invalidate", "idle"}:
+            self._publish_tasks()
         if self.first_output is not None and event in {"action", "reply", "overlay"}:
             elapsed = time.monotonic() - self.first_output
             self.first_output = None
@@ -164,6 +180,8 @@ class SessionController:
         self._spoken_review = None
         if "work" in self.jobs and not self.jobs["work"].done():
             self.record("work_cancelled", 1)
+        self._task_proposal = None
+        self.tasks.interrupt(self.state)
         self.turn += 1
         self.first_output = None
         self.scheduler.cancel("work")
@@ -242,9 +260,11 @@ class SessionController:
         self.scheduler.cancel_all(keep=None if forget else "limit")
         self.microphone.reset()
         self.desktop.reset()
+        self.tasks.stop_watches()
         if forget:
             self._session_deadline = 0.0
             self.state.forget()
+            self.tasks.clear()
         else:
             self.state.suspend()
 
@@ -329,6 +349,16 @@ class SessionController:
             case events.Receipt():
                 if self.confirmation and msg.id == self.confirmation.id:
                     self._close_question()
+                pending = self.desktop.pending.get(msg.id)
+                if (
+                    msg.id == self._task_proposal
+                    and self.tasks.current
+                    and pending is not None
+                    and not pending.done()
+                ):
+                    self._task_proposal = None
+                    self.tasks.current.receipt = "acknowledged" if msg.result == "ok" else "unconfirmed"
+                    self._publish_tasks()
                 self.desktop.receive(msg)
             case events.Confirmation():
                 self._confirmation(msg)
@@ -341,6 +371,7 @@ class SessionController:
                 self.microphone.supersede()
                 self.revoke()
                 self.state.forget()
+                self.tasks.clear()
                 self.overlay(Overlay(op="overlay", marks=[], clear=True))
                 self.emit("idle")
             case events.Audio() if "asr" in self.jobs:
@@ -396,6 +427,16 @@ class SessionController:
 
     async def run(self, text: str, source: str) -> None:
         self.check_current()
+        try:
+            await self._run_turn(text, source)
+        except Exception:
+            if asyncio.current_task() is self.jobs.get("work"):
+                self.tasks.finish(self.state, failed=True)
+            raise
+        self.check_current()
+        self.tasks.finish(self.state, failed=False)
+
+    async def _run_turn(self, text: str, source: str) -> None:
         work = Work(
             models=self.models,
             desktop=self.desktop,
@@ -407,11 +448,27 @@ class SessionController:
             max_steps=self.cfg.runtime.max_steps,
             submitted_at=self.first_output,
         )
+        local = command(text) if source == "typed" else None
+        if local and local[0] == "new_task":
+            if not local[1]:
+                self.reply("Use /new followed by an instruction.", spoken=False)
+                return
+            self.tasks.detach(self.state)
+            text = local[1]
+            local = None
+        # A typed command can be paused while routing is still in flight.
+        # Never create a task for speculative or ignored microphone input.
+        if source == "typed" and not local and not self.tasks.current:
+            self.tasks.begin(text, self.frame)
+            self._publish_tasks()
         started = time.monotonic()
         origin = self.frame
         awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
-        intent, route, direct = await self.intents.resolve_turn(text, source)
-        self.check_current()
+        if local:
+            intent, route, direct = local[0], None, None
+        else:
+            intent, route, direct = await self.intents.resolve_turn(text, source)
+            self.check_current()
         if (
             awaiting_controls
             and self.settings.continuous
@@ -444,7 +501,41 @@ class SessionController:
             or (route and not route.frame.same_surface(origin))
         ):
             raise Rejected("Window changed before the move. No key was sent.")
-        await execute(work, text, source, intent, route, direct=direct)
+        if source == "proactive" or intent in {"ignore", "cancel", "stop"}:
+            if intent == "cancel":
+                self.tasks.cancel_current()
+            await execute(work, text, source, intent, route, direct=direct)
+            return
+        resume = None
+        if intent in {"insert_task", "revise_task"}:
+            if intent == "insert_task":
+                self.tasks.detach(self.state)
+            item = self.tasks.begin(text, self.frame, revise=intent == "revise_task")
+            intent, route, direct = "command", None, None
+        elif local or intent in TASK_INTENTS:
+            arg = local[1] if local else text if intent == "watch_task" else ""
+            try:
+                result = manage(self.tasks, self.state, self.frame, intent, arg, self.settings.proactive)
+            except Rejected as exc:
+                result = str(exc)
+            if isinstance(result, str):
+                self.reply(result, spoken=False)
+                return
+            item = result
+            if item.question:
+                self.reply(item.question["question"], spoken=False)
+                self.emit("question")
+                return
+            self.state.spans.append({"turn": self.turn, "source": source, "text": text})
+            resume = {"goal": item.goal, "revision": item.revision}
+        else:
+            item = self.tasks.begin(text, self.frame)
+        work = replace(work, task=item)
+        self._publish_tasks()
+        if resume:
+            await plan_steps(work, text, source, guide=not work.settings.control, resumed_task=resume)
+        else:
+            await execute(work, text, source, intent, route, direct=direct)
 
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))
@@ -473,14 +564,19 @@ class SessionController:
         if not self.active:
             self._session_deadline = 0.0
             self.state.forget()
+            self.tasks.clear()
             return
         self.emit("pause", message="Session time limit reached")
         self.shutdown()
 
     async def observe(self) -> None:
         policy = ObservationPolicy(self.cfg.runtime.proactive_seconds)
+        watch_serial = 0
         while True:
             await asyncio.sleep(min(0.15, policy.interval / 2))
+            if watch_serial != self.tasks.watch_serial:
+                watch_serial = self.tasks.watch_serial
+                policy.last = None
             busy = (
                 "work" in self.jobs
                 or "tts" in self.jobs
@@ -492,7 +588,10 @@ class SessionController:
                 and self.frame.foreground
                 and policy.due(self.frame, time.monotonic(), self.last_activity, busy)
             ):
-                self.scheduler.start("work", self.run("Offer guidance only if useful.", "proactive"))
+                if self.tasks.watches(self.frame):
+                    self.scheduler.start("work", check_watches(self, self.frame))
+                else:
+                    self.scheduler.start("work", self.run("Offer guidance only if useful.", "proactive"))
 
     async def close(self) -> None:
         if self._closed:

@@ -377,6 +377,12 @@ form contents or suggest a retry. Never propose an operation or ask for permissi
 The proposed step could not be verified. Ask what the user intended or which visible target to use.
 Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":false}."""
         )
+    if state.get("resumed_task"):
+        parts.append(
+            "Resume only the paused goal, respecting its latest revision. Inspect the current view "
+            "and plan anew. Prior plans and approvals grant no authority. Ask for a fresh explicit "
+            "instruction before sending, purchasing, capturing or overwriting."
+        )
     if "turn_steps_left" in state:
         parts.append(
             "turn_steps_left includes this step. Reserve time to verify the result. "

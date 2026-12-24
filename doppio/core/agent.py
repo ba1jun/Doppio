@@ -491,6 +491,7 @@ async def plan_steps(
     initial: Plan | None = None,
     table: DirectChoices | None = None,
     instruction: DirectChoices | None = None,
+    resumed_task: dict[str, str] | None = None,
 ) -> None:
     proactive = source == "proactive"
     progress = Progress()
@@ -512,6 +513,8 @@ async def plan_steps(
         work.ui.check_current()
         frame = work.desktop.frame
         work.desktop.metric("turn_step", step + 1)
+        if work.task:
+            work.task.steps += 1
         goal.check(frame)
         if (
             not guide
@@ -579,7 +582,16 @@ async def plan_steps(
                 raise MissingTarget("The selection is unavailable.")
             selected_view.check(work, frame)
             allowed = {"style_text"}
+        if resumed_task:
+            # A reference to a past goal never supplies fresh consent for a protected effect.
+            allowed -= {"send", "send_visible", "round", "photo", "compose", "revise"}
         state = snapshot(work, text, source, frame, allowed)
+        if resumed_task:
+            state["resumed_task"] = resumed_task
+            # Reviewers which only consume current_request must see the actual scope too.
+            state["current_request"] = f"{text}\nPaused goal: {resumed_task['goal']}" + (
+                f"\nLast user revision: {resumed_task['revision']}" if resumed_task["revision"] else ""
+            )
         if answered:
             state["pending_question"] = answered
         if selected:
@@ -1137,13 +1149,15 @@ async def plan_steps(
         if not proactive:
             work.state.memory = plan.memory
             if action.op == "ask":
-                work.state.ask(text, plan.say, answered)
+                work.state.ask(state["current_request"] if resumed_task else text, plan.say, answered)
                 work.ui.emit("question")
             else:
                 work.state.clarification = None
         consecutive_waits = consecutive_waits + 1 if isinstance(action, Wait) else 0
         match action:
             case Finish():
+                if work.task and action.op == "fail":
+                    work.task.incomplete = True
                 return
             case Captions():
                 if plan.more:
@@ -1434,5 +1448,7 @@ async def plan_steps(
         if not plan.more:
             return
     if not proactive:
+        if work.task:
+            work.task.incomplete = True
         work.desktop.metric("turn_step_limit", 1)
         work.ui.emit("status", message="Step limit reached. Inspect before continuing.")

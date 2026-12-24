@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from ...domain.context import Conversation, Settings
+from ...domain.tasks import Task
 from ..ports import Desktop, Policy, Presenter
 
 
@@ -17,3 +18,4 @@ class Work:
     instructions: str
     max_steps: int
     submitted_at: float | None = None
+    task: Task | None = None

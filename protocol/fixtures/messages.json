@@ -62,6 +62,7 @@
     {"event":"confirmation_onset","epoch":1,"turn":1,"id":"r1"},
     {"event":"confirmation_text","epoch":1,"turn":1,"id":"r1","text":"Cancel"},
     {"event":"invalidate","epoch":1,"turn":1},
+    {"event":"tasks","epoch":1,"turn":1,"items":[{"id":1,"title":"Review draft","status":"review","steps":2,"proposals":1,"receipt":"unconfirmed"}]},
     {"event":"invalidate","epoch":1,"turn":2,"takeover":1},
     {"event":"frame_ack","epoch":1,"turn":1,"seq":1},
     {"event":"overlay","epoch":1,"turn":1,"window":"A","marks":[{"id":"m","shape":"ring","x":0.25,"y":0.75}]},
@@ -101,6 +102,8 @@
     {"event":"action","epoch":1,"turn":1,"id":"a22","window":"A","seq":1,"action":{"op":"photo","x":0.5,"y":0.8,"winner":"B"}}
   ],
   "invalid_envelopes": [
+    {"event":"tasks","epoch":1,"turn":1,"items":[{"id":true,"title":"Test","status":"paused","steps":1,"proposals":0,"receipt":"none"}]},
+    {"event":"tasks","epoch":1,"turn":1,"items":[{"id":1,"title":"Test","status":"paused","steps":-1,"proposals":0,"receipt":"none"}]},
     {"event":"action","epoch":1,"turn":1,"id":"both","window":"A","seq":1,"approval":"purchase","routine":true,"action":{"op":"press","id":"0123456789abcdef"}},
     {"event":"action","epoch":1,"turn":1,"id":"scope","window":"A","seq":1,"approval":"admin","action":{"op":"send"}},
     {"event":"action","epoch":1,"turn":1,"id":"x","window":"A","seq":1,"approval":"approve","action":{"op":"click","x":0.4,"y":0.3}},

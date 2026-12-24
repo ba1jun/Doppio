@@ -5,6 +5,8 @@ import SwiftUI
 @MainActor final class Companion: ObservableObject {
   @Published var status = "Starting…"
   @Published var reply = ""
+  @Published private(set) var taskRows: [TaskRow] = []
+  let taskNotes: TaskNotes
   @Published var partial = ""
   @Published private(set) var recentUtterances: [String] = []
   private var lastUtteranceTurn = 0
@@ -124,6 +126,7 @@ import SwiftUI
     self.capture = capture
     self.activity = activity ?? ActivityMonitor()
     self.defaults = defaults
+    taskNotes = TaskNotes(defaults: defaults)
     self.readDesktopAccess = readDesktopAccess
     voice = defaults.object(forKey: "speakReplies") as? Bool ?? true
     routineActions = defaults.object(forKey: "routineActions") as? Bool ?? true
@@ -544,6 +547,29 @@ import SwiftUI
     startupInput = input
   }
 
+  enum TaskControl {
+    case pause, resume, cancel
+  }
+
+  func canManage(_ row: TaskRow) -> Bool {
+    active && !hold && review == nil && draft.isEmpty && awaitingTakeover == nil
+      && taskRows.contains(row)
+      && (!busy || row.status == .running)
+  }
+
+  func manage(_ row: TaskRow, _ control: TaskControl) {
+    guard canManage(row) else { return }
+    switch (control, row.status) {
+    case (.pause, .running), (.pause, .waiting): draft = "/pause"
+    case (.resume, .paused) where row.proposals == 0: draft = "/resume \(row.id)"
+    case (.cancel, .running), (.cancel, .paused), (.cancel, .waiting), (.cancel, .watching),
+      (.cancel, .review):
+      draft = "/cancel \(row.id)"
+    default: return
+    }
+    submit()
+  }
+
   func submit() {
     guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     if active {
@@ -739,6 +765,7 @@ import SwiftUI
     approvedAt = nil
     committedAt = nil
     active = false
+    taskRows = []
     request = nil
     independentAudio = false
     paused = !stop
@@ -949,6 +976,8 @@ import SwiftUI
         return
       }
       _ = answer(text, id: id, spoken: true)
+    case .tasks:
+      if let rows = TaskRow.decode(msg) { taskRows = rows }
     case .reply: reply = msg["text"] as? String ?? ""
     case .question:
       compact = false

@@ -11,6 +11,7 @@ from doppio.adapters.stdio import MAX_LINE
 from doppio.domain import actions as a
 from doppio.domain.events import MESSAGES, Epoch, Window, WindowKey
 from doppio.domain.schema import Strict
+from doppio.domain.tasks import TASK_LIMIT, ReceiptState, Status
 
 ROOT = Path(__file__).resolve().parent
 VERSION = 2
@@ -107,6 +108,20 @@ class Reply(Envelope):
     spoken: bool
 
 
+class TaskRow(Strict):
+    id: int = Field(gt=0, le=2**63 - 1)
+    title: str = Field(max_length=72)
+    status: Status
+    steps: Counter
+    proposals: Counter
+    receipt: ReceiptState
+
+
+class TaskSnapshot(Envelope):
+    event: Literal["tasks"]
+    items: list[TaskRow] = Field(max_length=TASK_LIMIT)
+
+
 class ConfirmationOnset(Envelope):
     event: Literal["confirmation_onset"]
     id: str = Field(min_length=1, max_length=128)
@@ -192,6 +207,7 @@ OUTBOUND = TypeAdapter(
         | Notice
         | Text
         | Reply
+        | TaskSnapshot
         | ConfirmationOnset
         | ConfirmationText
         | Invalidate

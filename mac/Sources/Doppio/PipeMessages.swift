@@ -13,9 +13,45 @@ enum PipeRecord {
   }
 }
 
+struct TaskRow: Identifiable, Equatable {
+  enum Status: String {
+    case running, waiting, paused, watching, finished, cancelled, failed, review
+  }
+
+  enum Receipt: String {
+    case none, pending, acknowledged, unconfirmed
+  }
+
+  let id: Int
+  let title: String
+  let status: Status
+  let steps: Int
+  let proposals: Int
+  let receipt: Receipt
+
+  static func decode(_ record: Message) -> [TaskRow]? {
+    guard let items = record["items"] as? [Message], items.count <= 16 else { return nil }
+    var rows: [TaskRow] = []
+    for item in items {
+      guard item.count == 6, ServiceEvent.counter(item["id"]),
+        let id = item["id"] as? Int, id > 0, !rows.contains(where: { $0.id == id }),
+        let title = item["title"] as? String, title.unicodeScalars.count <= 72,
+        let status = Status(rawValue: item["status"] as? String ?? ""),
+        ServiceEvent.counter(item["steps"]), let steps = item["steps"] as? Int,
+        ServiceEvent.counter(item["proposals"]), let proposals = item["proposals"] as? Int,
+        let receipt = Receipt(rawValue: item["receipt"] as? String ?? "")
+      else { return nil }
+      rows.append(
+        TaskRow(
+          id: id, title: title, status: status, steps: steps, proposals: proposals, receipt: receipt))
+    }
+    return rows
+  }
+}
+
 enum ServiceEvent: String, CaseIterable {
   case ready, fatal, idle, release, listening, question, status, pause, error
-  case reply, partial, utterance, invalidate, overlay, pcm, metric, action
+  case reply, partial, utterance, invalidate, overlay, pcm, metric, action, tasks
   case frameAck = "frame_ack"
   case micError = "mic_error"
   case pcmEnd = "pcm_end"
@@ -25,7 +61,7 @@ enum ServiceEvent: String, CaseIterable {
 
   // JSONSerialization bridges both booleans and numbers to NSNumber. A plain
   // Swift cast can accept true as serial 1 or a numeric 1 as a permission flag.
-  private static func counter(_ value: Any?) -> Bool {
+  fileprivate static func counter(_ value: Any?) -> Bool {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
       !CFNumberIsFloatType(number), let count = number as? Int
     else { return false }
@@ -53,6 +89,8 @@ enum ServiceEvent: String, CaseIterable {
       if let serial = record["takeover"], !(serial is NSNull) {
         guard Self.counter(serial), (serial as? Int) != 0 else { return nil }
       }
+    case .tasks:
+      guard TaskRow.decode(record) != nil else { return nil }
     case .frameAck:
       guard Self.counter(record["seq"]) else { return nil }
     case .action, .targetWindow:

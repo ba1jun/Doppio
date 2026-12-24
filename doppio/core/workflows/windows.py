@@ -147,8 +147,13 @@ class WindowRoute:
         if show and not work.settings.control:
             raise MissingTarget("Please bring the requested window forward for guidance.")
         if entry.key != current.target or show:
+            if work.task:
+                # The source window cannot stand in for an unconfirmed switch.
+                work.task.target = None
             current = await work.desktop.target_window(entry.key, present=show)
             work.ui.check_current()
+            if work.task:
+                work.task.target = (current.app, current.window, current.target)
             work.state.delegation = ""
             work.state.destination = ""
             work.state.marks.clear()
