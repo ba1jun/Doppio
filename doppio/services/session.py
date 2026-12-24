@@ -11,6 +11,7 @@ from ..config import SERVICES, Config
 from ..core.agent import execute, plan_steps
 from ..core.ports import Policy, Voice
 from ..core.scope import asks_for_instructions
+from ..core.workflows.checklist import StaleChecklist, review_checklist
 from ..core.workflows.context import Work
 from ..domain import events
 from ..domain.actions import Overlay
@@ -487,6 +488,19 @@ class SessionController:
             await self._run_turn(text, source)
             while True:
                 self.check_current()
+                item = self.tasks.current
+                if (
+                    item
+                    and item.status == "running"
+                    and item.checklist
+                    and not item.incomplete
+                    and not self.state.clarification
+                ):
+                    if await review_checklist(self._work(), item) != "done":
+                        self.reply(
+                            f"#{item.id} · Some results still need review. Use /tasks {item.id} for details.",
+                            spoken=False,
+                        )
                 finished = self.tasks.finish(self.state, failed=False)
                 if not finished or finished.status != "finished":
                     break
@@ -498,7 +512,9 @@ class SessionController:
         except Exception as error:
             if asyncio.current_task() is self.jobs.get("work"):
                 item = self.tasks.current
-                if item and item.resumed and isinstance(error, Rejected):
+                if isinstance(error, StaleChecklist) or (
+                    item and item.resumed and isinstance(error, Rejected)
+                ):
                     self.tasks.interrupt(self.state, self.epoch, self.frame, manual=False)
                 else:
                     self.tasks.finish(self.state, failed=True)
@@ -519,10 +535,10 @@ class SessionController:
         self, item: Task, source: str, *, automatic=False, revision="", supplement="", answer=""
     ) -> bool:
         try:
-            if revision or supplement:
+            if revision or supplement or (answer and item.checklist):
                 if not item.target or surface(self.frame) != item.target:
                     raise Rejected("Return to the original foreground window before updating this task.")
-                item.amend(revision, supplement)
+                item.amend(revision, supplement or answer)
                 if item.handoff:
                     self.reply(
                         f"Updated #{item.id}. You have control. Use /resume {item.id} when ready.",
@@ -678,7 +694,9 @@ class SessionController:
             await self._resume(result, source)
             return
         elif (
-            self.tasks.current and self.tasks.current.resumed and self.tasks.current.status == "waiting"
+            self.tasks.current
+            and (self.tasks.current.resumed or self.tasks.current.checklist)
+            and self.tasks.current.status == "waiting"
         ):
             # A clarification cannot route a restored task through a direct desktop shortcut.
             await self._resume(self.tasks.current, source, answer=text)

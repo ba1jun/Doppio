@@ -57,6 +57,10 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             {"alternatives": [{"op": "search", "query": " "}]},
             {"alternatives": [{"op": "search", "query": "x", "url": "https://example.org"}]},
             {"alternatives": [{"op": "send"}], "more": True},
+            {"alternatives": [{"op": "done"}], "subgoals": ["one"]},
+            {"alternatives": [{"op": "done"}], "subgoals": ["x"] * 7},
+            {"alternatives": [{"op": "done"}], "subgoals": ["a", "b" * 121]},
+            {"alternatives": [{"op": "done"}], "subgoals": ["a", {"op": "click"}]},
         ]:
             with self.assertRaises(ValidationError):
                 Plan.model_validate(params)
@@ -591,6 +595,191 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state["resumed_task"]["manual_handoff"])
         self.assertIn("The chart is in euros", state["current_request"])
         self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertFalse(self.output("action"))
+
+    async def test_subgoals_require_independent_evidence_and_survive_resume(self):
+        self.policy.reason.side_effect = [
+            Plan(
+                alternatives=[{"op": "click", "x": 0.2, "y": 0.3}],
+                subgoals=["Show totals", "hide notes"],
+                more=True,
+            ),
+            Plan(alternatives=[{"op": "done"}], say="Both changes are visible."),
+        ]
+        self.policy.ask.return_value = {"progress": "remaining", "g1": "visible", "g2": "remaining"}
+        self.send("say", text="Show totals and hide notes")
+        await self.settle()
+        action = self.output("action")[0]
+        self.send("receipt", id=action["id"], result="ok")
+        self.send("frame", app="a", window="scope", seq=2, image="totals")
+        await asyncio.wait_for(self.session.jobs["work"], 2)
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(
+            state["subgoals"],
+            [
+                {"title": "Show totals", "status": "visible"},
+                {"title": "hide notes", "status": "remaining"},
+            ],
+        )
+        self.assertEqual(self.policy.ask.await_count, 1)
+        self.assertEqual(self.session.tasks.records[1].status, "review")
+        self.assertNotIn("Both changes", str(self.output("reply")))
+        self.send("say", text="/tasks 1")
+        await self.settle()
+        self.assertIn("1/2", self.output("reply")[-1]["text"])
+        self.assertIn("remaining · hide notes", self.output("reply")[-1]["text"])
+        self.send("frame", app="a", window="scope", seq=3, image="both results")
+        self.policy.ask.return_value = {"progress": "done", "g1": "visible", "g2": "visible"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertEqual(self.policy.reason.await_count, 2)
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_subgoals_final_fill_needs_a_new_view_after_receipt(self):
+        fields = [
+            {"id": "a" * 16, "text": "May"},
+            {"id": "b" * 16, "text": "June"},
+        ]
+        self.send(
+            "controls",
+            window="scope",
+            seq=1,
+            items=[
+                {"id": entry["id"], "role": "AXEmptyField", "label": label}
+                for entry, label in zip(fields, ("Start", "End"), strict=True)
+            ],
+        )
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "fill", "fields": fields}], subgoals=["Start May", "End June"]
+        )
+        self.policy.ask.side_effect = [
+            {"target": "plan", "scope": "other"},
+            {"progress": "done", "g1": "visible", "g2": "visible"},
+        ]
+        self.send("say", text="Fill Start May and End June")
+        await self.settle()
+        self.send("receipt", id=self.output("action")[0]["id"], result="ok")
+        self.send("frame", app="a", window="scope", seq=2, image="")
+        await self.settle()
+        self.assertEqual(self.policy.ask.await_count, 1)  # Initial control nomination only.
+        self.assertEqual(self.session.tasks.records[1].status, "running")
+        self.send("frame", app="a", window="scope", seq=3, image="filled form")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        evidence, questions, image = self.policy.ask.await_args.args
+        self.assertEqual(image, "filled form")
+        self.assertEqual(set(questions), {"progress", "g1", "g2"})
+        self.assertNotIn(fields[0]["id"], str(evidence))
+        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_subgoals_bad_excerpts_cannot_become_a_plan(self):
+        for excerpts in (["B", "A"], ["A", "A"], ["A", "invented"], ["A", " "], ["AB", "B"]):
+            with self.subTest(excerpts=excerpts):
+                self.policy.reason.return_value = Plan(
+                    alternatives=[{"op": "click", "x": 0.5, "y": 0.5}], subgoals=excerpts
+                )
+                self.send("say", text="Apply AB")
+                await self.settle()
+                self.assertIn("do not match", self.output("error")[-1]["message"])
+                self.assertFalse(self.output("action"))
+                self.policy.ask.assert_not_awaited()
+        self.send("say", text="/tasks 99")
+        await self.settle()
+        self.assertIn("Unknown task", self.output("reply")[-1]["text"])
+        self.send("say", text="/tasks")
+        await self.settle()
+        self.assertNotIn("invented", self.output("reply")[-1]["text"])
+
+    async def test_subgoals_disagreement_or_missing_vote_prevents_parent_return(self):
+        self.send("say", text="/auto on")
+        await self.settle()
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which sheet?")
+        self.send("say", text="Inspect the workbook")
+        await self.settle()
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "done"}], subgoals=["显示总计", "隐藏备注"], say="已完成"
+        )
+        self.policy.ask.return_value = {"progress": "done", "g1": "visible"}
+        self.send("say", text="/new 显示总计并隐藏备注")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[2].status, "review")
+        self.assertEqual(self.session.tasks.records[1].status, "paused")
+        self.assertNotIn("已完成", str(self.output("reply")))
+        self.send("say", text="/tasks 2")
+        await self.settle()
+        self.assertIn("unknown · 隐藏备注", self.output("reply")[-1]["text"])
+        self.policy.ask.return_value = {"progress": "remaining", "g1": "visible", "g2": "visible"}
+        self.send("say", text="/resume 2")
+        await self.settle()
+        self.assertIn("needs review", self.output("reply")[-1]["text"])
+        self.assertEqual(self.policy.reason.await_count, 2)
+        self.assertIsNone(self.session.tasks.current)
+        self.assertFalse(self.output("action"))
+
+    async def test_subgoals_discard_stale_and_cancelled_visual_results(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pending(*args):
+            started.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass  # Simulate a provider that returns a late answer.
+            return {"progress": "done", "g1": "visible", "g2": "visible"}
+
+        self.policy.ask.side_effect = pending
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "done"}], subgoals=["Show totals", "hide notes"], say="All visible"
+        )
+        self.send("say", text="Show totals and hide notes")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("frame", app="a", window="scope", seq=2, image="changed")
+        self.send("frame", app="a", window="scope", seq=3, image="first")
+        release.set()
+        await self.settle()
+        self.assertIn("View changed", self.output("error")[-1]["message"])
+        self.assertEqual(self.session.tasks.records[1].status, "paused")
+        self.send("frame", app="a", window="scope", seq=4, image="newer")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        started.clear()
+        release.clear()
+        self.send("say", text="Show totals and hide notes")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("say", text="/cancel 2")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[2].status, "cancelled")
+        self.assertNotIn("All visible", str(self.output("reply")))
+        self.send("say", text="/tasks 2")
+        await self.settle()
+        self.assertIn("unchecked · Show totals", self.output("reply")[-1]["text"])
+        self.assertFalse(self.output("action"))
+
+    async def test_subgoals_answer_rechecks_and_revision_retires_old_conditions(self):
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "ask"}], subgoals=["Show totals", "hide notes"], say="Which sheet?"
+        )
+        self.send("say", text="Show totals and hide notes")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "waiting")
+        self.policy.ask.return_value = {"progress": "remaining", "g1": "remaining", "g2": "visible"}
+        self.policy.reason.return_value = plan()
+        self.send("say", text="January")
+        await self.settle()
+        evidence = self.policy.ask.await_args.args[0]
+        self.assertEqual(evidence["details"], ["January"])
+        self.assertEqual(self.policy.reason.await_args.args[0]["subgoals"][1]["status"], "visible")
+        self.assertEqual(self.session.tasks.records[1].status, "review")
+        self.send("say", text="/revise Only show totals")
+        await self.settle()
+        self.assertNotIn("subgoals", self.policy.reason.await_args.args[0])
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.ask.await_count, 1)
         self.assertFalse(self.output("action"))
 
     async def test_observed_checkpoint_replans_remaining_steps_and_blocks_replay(self):

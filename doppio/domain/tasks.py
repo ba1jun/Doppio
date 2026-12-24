@@ -43,6 +43,40 @@ class Milestone:
 
 
 @dataclass(slots=True, repr=False)
+class Checklist:
+    """User-authored outcome fragments. Evidence expires on the next turn or view."""
+
+    titles: tuple[str, ...]
+    statuses: tuple[str, ...]
+    checked: tuple[int, int, int] | None = None
+    result: Literal["done", "remaining", "unknown"] = "unknown"
+
+    @classmethod
+    def extract(cls, request: str, titles: list[str]) -> "Checklist | None":
+        # Only ordered, disjoint excerpts. Never copy invented steps or screen labels.
+        parts = tuple(title.strip() for title in titles)
+        if not all(parts) or len(set(parts)) != len(parts):
+            return None
+        start = 0
+        for part in parts:
+            pos = request.find(part, start)
+            if pos < 0:
+                return None
+            start = pos + len(part)
+        return cls(parts, ("unchecked",) * len(parts))
+
+    def snapshot(self) -> list[dict]:
+        return [
+            {"title": title, "status": status}
+            for title, status in zip(self.titles, self.statuses, strict=True)
+        ]
+
+    def invalidate(self) -> None:
+        self.checked = None
+        self.result = "unknown"
+
+
+@dataclass(slots=True, repr=False)
 class Task:
     id: int
     goal: str
@@ -64,6 +98,7 @@ class Task:
     supplements: list[str] = field(default_factory=list)
     resumed: bool = False
     guidance_only: bool = False
+    checklist: Checklist | None = None
 
     @staticmethod
     def signature(action: dict) -> int:
@@ -79,6 +114,8 @@ class Task:
             )
 
     def propose(self, action: dict, protected: bool) -> None:
+        if self.checklist:
+            self.checklist.invalidate()
         op = action["op"]
         # Never let an older, unresolved effect disappear when the journal rolls over.
         if self.progress and self.progress[-1].outcome != "observed":
@@ -112,6 +149,8 @@ class Task:
         return self.blocked or bool(self.progress and self.progress[-1].outcome != "observed")
 
     def interrupt_at(self, epoch: int, frame: Frame | None, manual: bool) -> None:
+        if self.checklist:
+            self.checklist.invalidate()
         self.handoff |= manual
         self.fence = (epoch, frame.seq, frame.captured_at_ns) if frame else None
 
@@ -126,8 +165,11 @@ class Task:
     def amend(self, revision: str, supplement: str) -> None:
         if revision:
             self.revision = revision
+            self.checklist = None
         if supplement:
             self.supplements = [*self.supplements, supplement][-4:]
+            if self.checklist:
+                self.checklist.invalidate()
 
     def context(self) -> dict:
         return {
@@ -168,8 +210,15 @@ class Task:
         self.summary = state.memory
         self.question = state.clarification
 
-    def label(self) -> str:
-        return f"#{self.id} {self.status} · {' '.join(self.goal.split())[:72]}"
+    def label(self, *, details=False) -> str:
+        title = f"#{self.id} {self.status} · {' '.join(self.goal.split())[:72]}"
+        if self.checklist:
+            states = self.checklist.statuses
+            title += f" · {states.count('visible')}/{len(states)} visible at last check"
+            if details:
+                for row in self.checklist.snapshot():
+                    title += f"\n{row['status']} · {' '.join(row['title'].split())}"
+        return title
 
 
 class TaskBook:
@@ -275,7 +324,7 @@ class TaskBook:
             self.current = self.create(text, frame)
         elif self.current.status != "running":
             self.current.status = "running"
-            self.current.revision = text
+            self.current.amend(text, "")
         return self.current
 
     def finish(self, state: Conversation, *, failed: bool) -> Task | None:
@@ -287,7 +336,12 @@ class TaskBook:
         if not failed and item.question:
             item.status = "waiting"
             return
-        item.status = ("review" if item.attempted else "failed") if failed else "finished"
+        if failed:
+            item.status = "review" if item.attempted else "failed"
+        elif item.checklist and item.checklist.result != "done":
+            item.status = "review"
+        else:
+            item.status = "finished"
         self.current = None
         return item
 

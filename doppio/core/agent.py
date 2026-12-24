@@ -48,11 +48,14 @@ from ..domain.decisions import (
     UnverifiedReaction,
     ViewNotPosted,
 )
+from ..domain.tasks import Checklist
+from ..domain.tasks import surface as task_surface
 from .candidates import range_editor
 from .intent import control_candidate, edit_mark
 from .scope import asks_for_instructions, may_have_more_steps, names_button
 from .shortcuts import DirectChoices
 from .workflows.captions import acknowledge_edit, apply_change
+from .workflows.checklist import review_checklist
 from .workflows.context import Work
 from .workflows.delegation import anchors, current_board, delegate, manual_move
 from .workflows.direct_edits import direct_edit, remember_insertion, revision_for
@@ -602,6 +605,29 @@ async def plan_steps(
             if resumed_task["from_previous_session"]:
                 allowed &= {"ask", "fail", "done", "overlay"}
         state = snapshot(work, text, source, frame, allowed)
+        checklist_view = None
+        if work.task and work.task.checklist and not (goal.surface or selected):
+            if await review_checklist(work, work.task) != "remaining":
+                work.state.clarification = None
+                return
+            state["subgoals"] = work.task.checklist.snapshot()
+            checklist_view = Observation.capture(work.desktop, frame)
+        elif (
+            work.task
+            and not work.task.checklist
+            and not guide
+            and work.visual_decisions
+            and not step
+            and source in {"typed", "speech"}
+            and intent == "command"
+            and work.task.target
+            and work.task.target == task_surface(frame)
+            and not work.task.guidance_only
+            and not work.task.bookmark
+            and not answered
+            and not work.task.needs_review
+        ):
+            state["allow_subgoals"] = True
         if resumed_task:
             state["resumed_task"] = resumed_task
             # Reviewers which only consume current_request must see the actual scope too.
@@ -1150,6 +1176,19 @@ async def plan_steps(
             ):
                 raise MissingTarget("The requested gesture could not be verified.")
         verify(action, allowed, work, frame)
+        if checklist_view and not checklist_view.current(work.desktop):
+            raise Rejected("The task view changed during planning. Inspect before continuing.")
+        if work.task and state.get("allow_subgoals") and plan.subgoals:
+            work.task.checklist = Checklist.extract(work.task.revision or work.task.goal, plan.subgoals)
+            if not work.task.checklist:
+                raise Rejected("The proposed outcomes do not match the request. Please clarify.")
+        if work.task and work.task.checklist:
+            if action.op == "done":
+                if await review_checklist(work, work.task) != "done":
+                    work.state.clarification = None
+                    return
+            elif plan.say and action.op not in {"ask", "fail"}:
+                raise Rejected("Check the requested results before announcing progress.")
         if frame and not frame.foreground and isinstance(action, Press) and plan._routine is not action:
             raise MissingTarget("This control requires a foreground window.")
         if quick is plan and isinstance(action, (Fill, Insert, Revise)):
@@ -1413,6 +1452,9 @@ async def plan_steps(
                     )
                     work.state.task_window = current.target
                     navigation_progress = "opened_result"
+                elif work.task and work.task.checklist and action.op in {"fill", "insert"}:
+                    # A field readback alone cannot verify the other requested outcomes.
+                    await work.desktop.settle(frame, pace=work.settings.pace if plan.more else 0)
                 elif plan.more:
                     if action.op in {"compose", "clock", "video", "fill", "insert", "canvas_text"}:
                         # These adapters have their own readbacks, not a native input timestamp.
@@ -1463,7 +1505,7 @@ async def plan_steps(
                         work.state.memory = ""
                         work.desktop.metric("silent_finish", 1)
                         return
-                elif work.desktop.timed_input and (
+                elif (work.desktop.timed_input or (work.task and work.task.checklist)) and (
                     action.op in {"click", "press", "drag", "scroll", "type"}
                     or data.get("key") == "enter"
                 ):

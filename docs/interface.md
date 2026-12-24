@@ -47,7 +47,8 @@ Use the command field to manage tasks within this session. Submitting **any** co
 
 | Type | Result |
 |---|---|
-| `/tasks` | Show the newest tasks first, with local numbers and status. |
+| `/tasks` | Show the newest tasks first, with local numbers, status and any last checked outcome counts. |
+| `/tasks 1` | Inspect task 1, including each tracked outcome at its last visual check. Finished tasks can also be inspected. |
 | `/pause` | Set aside the foreground task or pending clarification. The microphone and window sharing keep their existing settings. |
 | `/new Explain this chart` | Set aside the previous goal and start a separate request with a fresh task context. |
 | `/resume 1` | Recheck task 1 in the original foreground window. Omit the number to accept the offered return or choose the only unfinished non-watch task. |
@@ -57,7 +58,9 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/cancel 1` | Retire one unfinished task or reminder. Other reminders remain available. |
 | `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
 
-For example, if Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may already have affected the application. Inspect the result and give a new instruction. Doppio will not replay that action on resume.
+For a request such as “Show totals and hide notes”, Doppio can track both results when they can be checked together in the same window. Use `/tasks 1` to see which results were visible, remaining, unknown or unchecked. These labels describe the last check. Opening the list does not refresh them. A revision discards the previous checklist. The Mac panel still shows recent operations. Checklist details are available through the command field and stay in the current session.
+
+If Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may have unfinished outcomes or uncertain input. Inspect the result. When resume is available, Doppio checks the current view before planning remaining work. Give a fresh instruction for an unconfirmed operation.
 
 If you interrupt a task with another request, use `/new` or explicitly ask Doppio to do that request first. When the child finishes, Doppio offers to return to its parent. Nested requests unwind one level at a time. A failed or cancelled child does not start another task.
 

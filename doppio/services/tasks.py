@@ -3,6 +3,7 @@
 import asyncio
 import time
 
+from ..core.workflows.checklist import review_checklist
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected, question
 from ..domain.tasks import Task, TaskBook, surface
@@ -39,9 +40,15 @@ def manage(
         book.automatic = arg == "on"
         return f"Automatic return {arg} for this session."
     if operation == "list_tasks":
+        if arg:
+            for item in book.records.values():
+                if str(item.id) == arg:
+                    return item.label(details=True)
+            raise Rejected("Unknown task number. Use /tasks to see the list.")
         listing = "\n".join(t.label() for t in reversed(book.records.values())) or "No tasks."
         return (
-            listing + "\n/pause · /new TEXT · /resume ID · /cancel ID · /watch CONDITION · /auto on|off"
+            listing
+            + "\n/tasks ID · /pause · /new TEXT · /resume ID · /cancel ID · /watch CONDITION · /auto on|off"
         )
     if operation == "watch_task":
         if not proactive:
@@ -93,12 +100,17 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
         raise Rejected("Return to the original foreground window before resuming.")
     if automatic and (item.handoff or item.bookmark):
         raise Rejected("Please explicitly resume this task.")
-    if not (item.handoff or item.progress or automatic and not item.question):
+    if not (item.handoff or item.progress or (item.checklist or automatic) and not item.question):
         return "remaining"
     if not item.fresh(session.epoch, frame):
         raise Rejected("Wait for a fresh view after the interruption and resume again.")
     if not session.cfg.decision.images:
         raise Rejected("Visual review is unavailable. Inspect and give a fresh instruction.")
+    if item.checklist:
+        result = await review_checklist(session._work(), item)
+        if result == "unknown":
+            raise Rejected("Progress needs review. Inspect the result before continuing.")
+        return result
     revision = (session.desktop.image_revision, session.desktop.control_revision)
     state = {"checkpoint": item.context(), "memory": item.summary}
     votes = await session.models.ask(
