@@ -9,7 +9,7 @@ from ..core.ports import Decisions, Desktop, Metric
 from ..core.shortcuts import DirectChoices
 from ..core.workflows.windows import WindowRoute
 from ..domain.context import Conversation, Frame
-from ..domain.tasks import TASK_INTENTS
+from ..domain.tasks import TASK_INTENTS, TaskBook
 from .jobs import Jobs
 
 Prediction = tuple[str, WindowRoute | None, DirectChoices | None]
@@ -37,9 +37,11 @@ class IntentCache:
         metric: Metric,
         batch: bool,
         desktop: Desktop,
+        tasks: TaskBook | None = None,
     ):
         self.models = models
         self.desktop = desktop
+        self.tasks = tasks
         self.state = state
         self.scheduler = scheduler
         self.metric = metric
@@ -81,6 +83,7 @@ class IntentCache:
             text,
             source,
             continuous=self.route_applications,
+            interrupted=self.tasks.intent_context() if self.tasks and source == "speech" else None,
             windows=route,
             direct=direct,
             non_editing_page=(

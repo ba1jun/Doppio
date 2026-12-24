@@ -37,9 +37,11 @@ To test a physical keyboard separately, run `DOPPIO_KEYBOARD_TEST=1 swift test -
 
 ## Pausing a task and returning to it
 
-Click the checklist in the expanded bar to inspect tasks without sending a command. Each row shows planning steps, proposals and the latest receipt state. An acknowledgement alone cannot establish success. **Pause**, **Resume** and **Cancel** submit the corresponding task commands. Finish editing a draft or responding to an action question before using these controls.
+Click the checklist in the expanded bar to inspect tasks without interrupting work. **Recent steps** shows up to 12 proposals. An acknowledgement records a receipt. An observed change means Doppio saw the window change after input. Neither proves the requested result. Check the result before giving a fresh instruction for a task marked **Review**.
 
-Choose **Add note** on a task and write up to 240 characters. **Save** keeps your note and the two counts in local preferences. **Saved on this Mac** holds up to 16 notes across sessions. Use **Delete** to remove a note. Keep secrets out of notes. After a restart, check the current window and give a fresh instruction. Notes are for your reference and never go to the planner.
+Choose **Add note** and write up to 240 characters. **Save** keeps your note and two progress counts in local preferences. **Saved on this Mac** holds up to 16 notes. Keep secrets out of notes. **Delete** removes the saved copy.
+
+To carry work across sessions, enable **Restore on next start** on a note. Doppio loads it into the task list as a paused task when space is available. Open the relevant window and choose **Resume** to share the note with the configured model for guidance. A restored task cannot operate the desktop. For actual input give a fresh instruction with `/new`. Finishing or cancelling the restored task switches off its restoration setting and keeps the note.
 
 Use the command field to manage tasks within this session. Submitting **any** command, including a list request, interrupts ongoing execution. Use the square Stop button to immediately cancel work and clear the session's task history and reminders.
 
@@ -48,13 +50,20 @@ Use the command field to manage tasks within this session. Submitting **any** co
 | `/tasks` | Show the newest tasks first, with local numbers and status. |
 | `/pause` | Set aside the foreground task or pending clarification. The microphone and window sharing keep their existing settings. |
 | `/new Explain this chart` | Set aside the previous goal and start a separate request with a fresh task context. |
-| `/resume 1` | Return to task 1 in its original foreground window. Omit the number only when there is one unfinished non-watch task. |
+| `/resume 1` | Recheck task 1 in the original foreground window. Omit the number to accept the offered return or choose the only unfinished non-watch task. |
+| `/detail Figures are in euros` | Supply an additional fact for the interrupted task. |
+| `/revise Only check the totals` | Change the scope of the interrupted task. |
+| `/auto on` or `/auto off` | Enable or disable automatic return for this session. Pausing the session turns it off. |
 | `/cancel 1` | Retire one unfinished task or reminder. Other reminders remain available. |
 | `/watch The download shows Complete` | Request one silent visual alert for this window. Enable **Settings → Desktop → Proactive hints** first. |
 
 For example, if Doppio asks which sheet to review, type `/new Explain this chart`. When ready, return to the workbook and use `/tasks` followed by `/resume 1` with the actual number. Doppio repeats the pending question. If planning was interrupted before input, it can plan again on the current view. A task marked **review** may already have affected the application. Inspect the result and give a new instruction. Doppio will not replay that action on resume.
 
-Voice intent recognition can also identify a pause, a request to list or resume tasks, a correction, an intervening task or a reminder. Use the numbered keyboard controls when several tasks are pending. Task titles and alerts appear in the local reply area and may reveal part of your request to someone viewing the screen.
+If you interrupt a task with another request, use `/new` or explicitly ask Doppio to do that request first. When the child finishes, Doppio offers to return to its parent. Nested requests unwind one level at a time. A failed or cancelled child does not start another task.
+
+By default, Doppio also offers to return after recognizing unrelated speech that interrupted work. **Return automatically after interruptions** allows it to recheck and replan on your behalf. Silence alone never starts a task. A changed window, uncertain outcome or unresolved visual check stops the return. A pending clarification can be repeated without dispatching input.
+
+After you take control with the mouse or keyboard, Doppio waits for an explicit handback. Use **Hand back**, `/resume 1` or a spoken handback. A correction or extra detail alone leaves you in control. Doppio checks a fresh view for changes you made and can finish a visibly complete task without repeating it. Task titles and alerts can reveal request text to people looking at the screen.
 
 At most four reminders can be active. Doppio checks visible conditions on the shared foreground window while idle, using the configured visual model. A reminder can miss a brief change or a change in a hidden window. It cannot click, switch windows or confirm an operation. Pausing the session retires reminders. Ending the session, expiration and service restart discard task records.
 

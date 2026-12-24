@@ -5,8 +5,11 @@ import SwiftUI
   struct Note: Codable, Identifiable {
     let id: UUID
     let text: String
-    let steps: Int
-    let proposals: Int
+    var steps: Int
+    var proposals: Int
+    var restore: Bool? = nil
+
+    var key: String { id.uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
   }
 
   private let key = "taskNotes.v1"
@@ -21,13 +24,48 @@ import SwiftUI
       let notes = try? PropertyListDecoder().decode([Note].self, from: data),
       notes.count <= 16, Set(notes.map(\.id)).count == notes.count,
       notes.allSatisfy({
-        (1...240).contains($0.text.unicodeScalars.count) && $0.steps >= 0 && $0.proposals >= 0
+        (1...240).contains($0.text.unicodeScalars.count)
+          && (0...Int(Int32.max)).contains($0.steps) && (0...Int(Int32.max)).contains($0.proposals)
       })
     else {
       readable = false
       return
     }
     items = notes
+  }
+
+  var saved: [Message] {
+    items.compactMap { note -> Message? in
+      guard note.restore == true else { return nil }
+      return [
+        "key": note.key, "goal": note.text, "steps": note.steps, "proposals": note.proposals,
+      ]
+    }
+  }
+
+  func restore(_ id: UUID, enabled: Bool) {
+    guard readable, let index = items.firstIndex(where: { $0.id == id }) else { return }
+    var next = items
+    next[index].restore = enabled
+    _ = store(next)
+  }
+
+  func update(_ rows: [TaskRow]) {
+    var next = items
+    var changed = false
+    for row in rows {
+      guard let key = row.bookmark,
+        let index = next.firstIndex(where: { $0.key == key && $0.restore == true })
+      else { continue }
+      let retire = row.status == .finished || row.status == .cancelled
+      if retire || next[index].steps != row.steps || next[index].proposals != row.proposals {
+        next[index].steps = row.steps
+        next[index].proposals = row.proposals
+        if retire { next[index].restore = false }
+        changed = true
+      }
+    }
+    if changed { _ = store(next) }
   }
 
   func save(_ text: String, for task: TaskRow) -> Bool {
@@ -68,6 +106,12 @@ struct TaskPanel: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
         Text("This session").font(.headline)
+        Toggle(
+          "Return automatically after interruptions",
+          isOn: Binding(get: { model.automaticReturn }, set: { model.changeReturn($0) })
+        ).disabled(!model.canChangeReturn)
+        Text("Manual takeover always needs an explicit resume.").font(.caption)
+          .foregroundStyle(.secondary)
         if model.taskRows.isEmpty {
           Text("No current tasks").foregroundStyle(.secondary)
         }
@@ -76,7 +120,7 @@ struct TaskPanel: View {
           Divider()
         }
         Text("Saved on this Mac").font(.headline)
-        Text("Notes stay here after Stop. Check any previous changes before giving a new instruction.")
+        Text("Selected notes return as paused tasks. Resume shares the note for guidance in the current window.")
           .font(.caption).foregroundStyle(.secondary)
         if !notes.readable {
           Text("Saved notes could not be read. Saving is disabled.")
@@ -86,6 +130,12 @@ struct TaskPanel: View {
         ForEach(notes.items) { note in
           VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: note.text).textSelection(.enabled)
+            Toggle(
+              "Restore on next start",
+              isOn: Binding(
+                get: { note.restore == true },
+                set: { notes.restore(note.id, enabled: $0) })
+            )
             HStack {
               progress(note.steps, note.proposals)
               Spacer()
@@ -113,13 +163,23 @@ struct TaskPanel: View {
       if row.receipt != .none {
         Text("Last receipt · \(row.receipt.rawValue)").font(.caption)
       }
-      if row.status == .review {
+      if let parent = row.parent { Text("Returns to #\(parent)").font(.caption) }
+      if row.bookmark != nil { Text("Saved task · guidance only").font(.caption) }
+      if row.handoff { Text("You have control").font(.caption).foregroundStyle(.orange) }
+      if !row.progress.isEmpty {
+        DisclosureGroup("Recent steps") {
+          ForEach(row.progress.indices, id: \.self) { index in
+            Text(verbatim: row.progress[index]).font(.caption)
+          }
+        }
+      }
+      if row.status == .review && !row.resumable {
         Text("Inspect the result before giving a new instruction.").foregroundStyle(.orange)
       }
       HStack {
         Group {
-          if row.status == .paused && row.proposals == 0 {
-            Button("Resume") { model.manage(row, .resume) }
+          if row.resumable {
+            Button(row.handoff ? "Hand back" : "Resume") { model.manage(row, .resume) }
           }
           if row.status == .running || row.status == .waiting {
             Button("Pause") { model.manage(row, .pause) }

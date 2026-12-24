@@ -423,6 +423,322 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 2)
         self.assertEqual(self.policy.reason.await_args.args[0]["source"], "proactive")
 
+    async def test_resume_supplement_uses_original_goal_and_latest_view(self):
+        started = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.policy.reason.side_effect = hold
+        self.send("say", text="Summarize the budget")
+        await asyncio.wait_for(started.wait(), 1)
+        self.session.heard("start", "")
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = plan()
+        self.policy.ask.return_value = {"intent": "supplement_task"}
+        self.send("frame", app="a", window="scope", seq=2, image="updated")
+        self.session.heard("final", "Figures are in euros")
+        await self.settle()
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual(image, "updated")
+        self.assertEqual(state["resumed_task"]["goal"], "Summarize the budget")
+        self.assertIn("Figures are in euros", state["current_request"])
+        intent_state, questions = self.policy.ask.await_args.args[:2]
+        self.assertEqual(intent_state["interrupted_task"]["goal"], "Summarize the budget")
+        self.assertIn("supplement_task", questions["intent"]["criteria"])
+        self.assertEqual(list(self.session.tasks.records), [1])
+
+    async def test_task_nested_returns_prompt_and_automatic_unwind(self):
+        self.session.task_updates = True
+        self.policy.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "ask"}], "say": "Which page?"}
+        )
+        for text in ("Check report", "/new Check calendar"):
+            self.send("say", text=text)
+            await self.settle()
+        self.policy.reason.return_value = plan()
+        self.send("say", text="/new Read header")
+        await self.settle()
+        self.assertIn("/resume 2", self.output("reply")[-1]["text"])
+        self.assertEqual(self.output("tasks")[-1]["items"][0]["parent"], 2)
+        self.send("say", text="/auto on")
+        await self.settle()
+        self.send("say", text="/resume 2")
+        await self.settle()
+        self.assertEqual(self.output("reply")[-1]["text"], "Which page?")
+        self.send("say", text="Monday")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[2].status, "finished")
+        self.assertEqual(self.session.tasks.current.id, 1)
+        self.assertEqual(self.session.state.clarification["request"], "Check report")
+        self.assertFalse(self.output("action"))
+
+    async def test_manual_handoff_needs_new_frame_and_rechecks_completion(self):
+        started = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.policy.reason.side_effect = hold
+        self.send("say", text="Arrange columns")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("takeover", serial=1)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertIn("fresh", self.output("reply")[-1]["text"])
+        self.policy.ask.assert_not_awaited()
+        self.send("frame", app="a", window="scope", seq=2, image="manual")
+        self.policy.ask.return_value = {"progress": "done"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(self.policy.ask.await_args.args[2], "manual")
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.assertFalse(self.output("action"))
+
+    async def test_restart_imports_only_selected_memory_once_without_effect_authority(self):
+        note = {"key": "a" * 32, "goal": "Inspect totals", "steps": 5, "proposals": 2}
+        self.session.task_updates = True
+        self.send("control", mode="stop", epoch=2)
+        for epoch in (3, 4):
+            self.send("control", mode="start", epoch=epoch, control=True, saved=[note])
+        (row,) = self.output("tasks")[-1]["items"]
+        self.assertEqual((row["status"], row["steps"], row["bookmark"]), ("paused", 5, note["key"]))
+        self.policy.ask.assert_not_awaited()
+        self.policy.reason.assert_not_awaited()
+        self.send("frame", epoch=4, app="a", window="new", seq=1, image="fresh")
+        self.policy.reason.return_value = plan("click", x=0.3, y=0.3)
+        self.send("say", epoch=4, text="/resume 1")
+        await self.settle()
+        state = self.policy.reason.await_args.args[0]
+        self.assertIn("Inspect totals", state["current_request"])
+        self.assertNotIn("click", state["available_ops"])
+        self.assertFalse(self.output("action"))
+        self.assertNotIn("Inspect totals", str(self.policy.metric.call_args_list))
+
+    async def test_auto_return_after_background_speech_never_plans_the_ignored_words(self):
+        started = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.send("say", text="/auto on")
+        await self.settle()
+        self.policy.reason.side_effect = hold
+        self.send("say", text="Read the chart")
+        await asyncio.wait_for(started.wait(), 1)
+        self.session.heard("start", "")
+        self.send("frame", app="a", window="scope", seq=2, image="latest")
+        self.policy.ask.side_effect = [{"intent": "ignore"}, {"progress": "remaining"}]
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = plan()
+        self.session.heard("final", "Unrelated conversation")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.reason.await_count, 2)
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual(image, "latest")
+        self.assertIn("Read the chart", state["current_request"])
+        self.assertNotIn("Unrelated conversation", str(state))
+        self.assertFalse(self.output("action"))
+        self.send("control", epoch=2, mode="pause")
+        self.send("control", epoch=3, mode="start")
+        self.assertFalse(self.session.tasks.automatic)
+
+    async def test_handoff_rejects_stale_reconciliation_and_accepts_only_explicit_return(self):
+        started = asyncio.Event()
+        pending = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await pending.wait()
+            return {"progress": "remaining"}
+
+        self.policy.reason.side_effect = hold
+        self.send("say", text="Review the chart")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("takeover", serial=1)
+        await self.settle()
+        self.send("frame", app="a", window="scope", seq=2, image="edited")
+        self.policy.ask.side_effect = hold
+        started.clear()
+        self.send("say", text="/resume 1")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("frame", app="a", window="scope", seq=3, image="changed again")
+        pending.set()
+        await self.settle()
+        self.assertIn("View changed", self.output("reply")[-1]["text"])
+        self.assertTrue(self.session.tasks.records[1].handoff)
+        self.policy.ask.side_effect = [
+            {"intent": "supplement_task"},
+            {"intent": "handback_task"},
+            {"progress": "remaining"},
+        ]
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = plan()
+        self.session.heard("start", "")
+        self.session.heard("final", "The chart is in euros")
+        await self.settle()
+        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertTrue(self.session.tasks.records[1].handoff)
+        self.session.heard("start", "")
+        self.session.heard("final", "I'm done, take over")
+        await self.settle()
+        state = self.policy.reason.await_args.args[0]
+        self.assertTrue(state["resumed_task"]["manual_handoff"])
+        self.assertIn("The chart is in euros", state["current_request"])
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertFalse(self.output("action"))
+
+    async def test_observed_checkpoint_replans_remaining_steps_and_blocks_replay(self):
+        self.session.task_updates = True
+        planning = asyncio.Event()
+        click = {"op": "click", "x": 0.5, "y": 0.5}
+
+        async def steps(*args, **kwargs):
+            if not self.output("action"):
+                return Plan.model_validate({"alternatives": [click], "more": True})
+            planning.set()
+            await asyncio.Event().wait()
+
+        self.policy.reason.side_effect = steps
+        self.send("say", text="Read the next page")
+        await self.settle()
+        action = self.output("action")[0]
+        self.send("receipt", id=action["id"], result="ok")
+        self.send("frame", app="a", window="scope", seq=2, image="next page")
+        await asyncio.wait_for(planning.wait(), 2)
+        self.send("say", text="/pause")
+        await self.settle()
+        row = self.output("tasks")[-1]["items"][0]
+        self.assertTrue(row["resumable"])
+        self.assertEqual(row["progress"], [{"step": 1, "operation": "click", "outcome": "observed"}])
+        self.send("frame", app="a", window="scope", seq=3, image="current page")
+        self.policy.ask.return_value = {"progress": "remaining"}
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = Plan.model_validate({"alternatives": [click]})
+        self.send("say", text="/resume 1")
+        await self.settle()
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual(image, "current page")
+        self.assertEqual(state["resumed_task"]["progress"], row["progress"])
+        self.assertEqual(len(self.output("action")), 1)
+        self.assertIn("repeat", self.output("error")[-1]["message"].lower())
+
+    async def test_failed_child_and_cancelled_parent_never_auto_return(self):
+        self.send("say", text="/auto on")
+        await self.settle()
+        self.policy.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "ask"}], "say": "Which account?"}
+        )
+        self.send("say", text="Inspect budget")
+        await self.settle()
+        self.policy.reason.return_value = plan("fail")
+        self.send("say", text="/new Check dates")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "paused")
+        self.assertEqual(self.session.tasks.records[2].status, "failed")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "ask"}], "say": "Which month?"}
+        )
+        self.send("say", text="/new Check dates")
+        await self.settle()
+        self.send("say", text="/cancel 1")
+        await self.settle()
+        self.policy.reason.return_value = plan()
+        self.send("say", text="April")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "cancelled")
+        self.assertEqual(self.session.tasks.records[3].status, "finished")
+        self.assertIsNone(self.session.tasks.current)
+        self.assertFalse(self.output("action"))
+
+    async def test_typed_revision_is_bound_to_the_view_through_planning(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return plan("click", x=0.2, y=0.3)
+
+        self.policy.reason.side_effect = hold
+        self.send("say", text="Select the next page")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("say", text="/pause")
+        await self.settle()
+        started.clear()
+        self.send("say", text="/revise Select the last page instead")
+        await asyncio.wait_for(started.wait(), 1)
+        self.send("frame", app="a", window="scope", seq=2, image="repaint")
+        release.set()
+        await self.settle()
+        self.assertFalse(self.output("action"))
+        self.assertEqual(self.session.tasks.records[1].status, "paused")
+        self.assertIn("view changed", self.output("error")[-1]["message"].lower())
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = plan()
+        self.send("say", text="/detail There are three pages")
+        await self.settle()
+        state = self.policy.reason.await_args.args[0]
+        self.assertIn("Select the last page instead", state["current_request"])
+        self.assertIn("There are three pages", state["current_request"])
+
+    async def test_saved_clarification_stays_guidance_only_on_the_bound_surface(self):
+        saved = {"key": "b" * 32, "goal": "Inspect page", "steps": 2, "proposals": 0}
+        self.send("control", epoch=2, mode="start", control=True, saved=[saved])
+        self.send("frame", epoch=2, app="a", window="scope", seq=1, image="document")
+        self.policy.reason.return_value = Plan.model_validate(
+            {"alternatives": [{"op": "ask"}], "say": "Which section?"}
+        )
+        self.send("say", epoch=2, text="/resume 1")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "waiting")
+        self.send("frame", epoch=2, app="b", window="other", seq=2, image="other")
+        self.send("say", epoch=2, text="Third")
+        await self.settle()
+        self.assertEqual(self.policy.reason.await_count, 1)
+        self.send("frame", epoch=2, app="a", window="scope", seq=3, image="document")
+        self.policy.reason.return_value = plan()
+        self.send("say", epoch=2, text="Third")
+        await self.settle()
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(state["pending_question"]["question"], "Which section?")
+        self.assertIn("Third", state["current_request"])
+        self.assertNotIn("click", state["available_ops"])
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertFalse(self.output("action") or self.output("target_window"))
+
+    async def test_auto_return_uncertain_view_never_resumes_parent(self):
+        started = asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.send("say", text="/auto on")
+        await self.settle()
+        self.policy.reason.side_effect = hold
+        self.send("say", text="Review new entries")
+        await asyncio.wait_for(started.wait(), 1)
+        self.policy.reason.side_effect = None
+        self.policy.reason.return_value = plan()
+        self.policy.ask.return_value = {"progress": "unknown"}
+        self.send("say", text="/new Read the clock")
+        await self.settle()
+        self.send("frame", app="a", window="scope", seq=2, image="later")
+        await self.settle()
+        self.assertEqual(self.policy.reason.await_count, 2)
+        self.assertEqual(self.session.tasks.records[1].status, "paused")
+        self.assertEqual(self.session.tasks.records[2].status, "finished")
+        self.assertIn("review", self.output("reply")[-1]["text"])
+        self.assertFalse(self.output("action"))
+
     async def test_task_insert_and_resume_restore_only_the_original_question(self):
         self.policy.reason.return_value = Plan.model_validate(
             {"alternatives": [{"op": "ask"}], "say": "Which sheet?", "memory": "Check totals"}

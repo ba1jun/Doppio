@@ -28,12 +28,48 @@ struct TaskRow: Identifiable, Equatable {
   let steps: Int
   let proposals: Int
   let receipt: Receipt
+  let parent: Int?
+  let bookmark: String?
+  let handoff: Bool
+  let resumable: Bool
+  let progress: [String]
+
+  private static func milestones(_ value: Any?) -> [String]? {
+    guard let value else { return [] }
+    guard let items = value as? [Message], items.count <= 12 else { return nil }
+    var result: [String] = []
+    for item in items {
+      guard item.count == 3, ServiceEvent.counter(item["step"]), let step = item["step"] as? Int,
+        let op = item["operation"] as? String, (1...32).contains(op.utf8.count),
+        op.utf8.allSatisfy({ (97...122).contains($0) || $0 == 95 }),
+        let outcome = item["outcome"] as? String,
+        ["pending", "unconfirmed", "acknowledged", "observed"].contains(outcome)
+      else { return nil }
+      result.append("Step \(step) · \(op) · \(outcome)")
+    }
+    return result
+  }
 
   static func decode(_ record: Message) -> [TaskRow]? {
     guard let items = record["items"] as? [Message], items.count <= 16 else { return nil }
     var rows: [TaskRow] = []
     for item in items {
-      guard item.count == 6, ServiceEvent.counter(item["id"]),
+      let keys: Set<String> = [
+        "id", "title", "status", "steps", "proposals", "receipt", "parent", "bookmark",
+        "handoff", "resumable", "progress",
+      ]
+      if let parent = item["parent"], !(parent is NSNull) {
+        guard ServiceEvent.counter(parent), parent as? Int != 0 else { return nil }
+      }
+      if let key = item["bookmark"], !(key is NSNull) {
+        guard let key = key as? String, key.utf8.count == 32,
+          key.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { return nil }
+      }
+      guard keys.isSuperset(of: item.keys), ServiceEvent.counter(item["id"]),
+        let progress = milestones(item["progress"]),
+        item["handoff"] == nil || ServiceEvent.flag(item["handoff"]),
+        item["resumable"] == nil || ServiceEvent.flag(item["resumable"]),
         let id = item["id"] as? Int, id > 0, !rows.contains(where: { $0.id == id }),
         let title = item["title"] as? String, title.unicodeScalars.count <= 72,
         let status = Status(rawValue: item["status"] as? String ?? ""),
@@ -43,7 +79,11 @@ struct TaskRow: Identifiable, Equatable {
       else { return nil }
       rows.append(
         TaskRow(
-          id: id, title: title, status: status, steps: steps, proposals: proposals, receipt: receipt))
+          id: id, title: title, status: status, steps: steps, proposals: proposals, receipt: receipt,
+          parent: item["parent"] as? Int, bookmark: item["bookmark"] as? String,
+          handoff: item["handoff"] as? Bool ?? false,
+          resumable: item["resumable"] as? Bool ?? (status == .paused && proposals == 0),
+          progress: progress))
     }
     return rows
   }
@@ -68,7 +108,7 @@ enum ServiceEvent: String, CaseIterable {
     return count >= 0
   }
 
-  private static func flag(_ value: Any?) -> Bool {
+  fileprivate static func flag(_ value: Any?) -> Bool {
     guard let number = value as? NSNumber else { return false }
     return CFGetTypeID(number) == CFBooleanGetTypeID()
   }
@@ -90,7 +130,9 @@ enum ServiceEvent: String, CaseIterable {
         guard Self.counter(serial), (serial as? Int) != 0 else { return nil }
       }
     case .tasks:
-      guard TaskRow.decode(record) != nil else { return nil }
+      guard record["automatic"] == nil || Self.flag(record["automatic"]),
+        TaskRow.decode(record) != nil
+      else { return nil }
     case .frameAck:
       guard Self.counter(record["seq"]) else { return nil }
     case .action, .targetWindow:
@@ -117,7 +159,7 @@ enum ServiceEvent: String, CaseIterable {
 enum ClientMessage {
   static func start(
     epoch: Int, mic: Bool, voice: Bool, control: Bool, proactive: Bool, assisted: Bool,
-    pace: String, effort: String, instructions: String, apps: [String]
+    pace: String, effort: String, instructions: String, apps: [String], saved: [Message] = []
   ) -> Message {
     var data: Message = [
       "event": "control", "mode": "start", "epoch": epoch, "mic": mic,
@@ -128,6 +170,7 @@ enum ClientMessage {
       "assisted": assisted,
     ]
     if control { data["revision"] = true }
+    if !saved.isEmpty { data["saved"] = saved }
     return data
   }
 

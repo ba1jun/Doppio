@@ -37,7 +37,11 @@ final class ProtocolFixtureTests: XCTestCase {
     return [
       ClientMessage.start(
         epoch: 1, mic: false, voice: false, control: true, proactive: false, assisted: false,
-        pace: "normal", effort: "default", instructions: "", apps: ["notes"]),
+        pace: "normal", effort: "default", instructions: "", apps: ["notes"],
+        saved: [[
+          "key": String(repeating: "a", count: 32), "goal": "Check totals", "steps": 2,
+          "proposals": 1,
+        ]]),
       ClientMessage.end(epoch: 2, stop: false),
       ClientMessage.end(epoch: 3, stop: true),
       pixels, heartbeat,
@@ -176,6 +180,9 @@ final class ProtocolFixtureTests: XCTestCase {
     let row = try XCTUnwrap(model.taskRows.first)
     XCTAssertEqual(row.status, .review)
     XCTAssertEqual(row.receipt, .unconfirmed)
+    XCTAssertEqual(row.progress, ["Step 2 · press · unconfirmed"])
+    XCTAssertTrue(row.handoff)
+    XCTAssertFalse(row.resumable)
     model.receive(try XCTUnwrap(fixtures("scenarios")["stale_tasks"] as? Message))
     XCTAssertEqual(model.taskRows, [row])
     model.manage(row, .resume)
@@ -185,6 +192,10 @@ final class ProtocolFixtureTests: XCTestCase {
     model.manage(row, .cancel)
     XCTAssertEqual(model.draft, "Existing draft")
     model.draft = ""
+    model.receive(try XCTUnwrap(fixtures("scenarios")["restored_tasks"] as? Message))
+    XCTAssertTrue(model.automaticReturn)
+    XCTAssertEqual(model.taskRows.first?.parent, 1)
+    XCTAssertEqual(model.taskRows.first?.resumable, true)
     try deliver(.listening)
     try deliver(.utterance)
     XCTAssertEqual(model.recentUtterances, ["Test"])
@@ -199,6 +210,7 @@ final class ProtocolFixtureTests: XCTestCase {
     try deliver(.pause)
     XCTAssertFalse(model.active)
     XCTAssertTrue(model.taskRows.isEmpty)
+    XCTAssertFalse(model.automaticReturn)
   }
 
   @MainActor func testSavedNotesAreExplicitBoundedAndIndependentOfTaskTitles() throws {
@@ -220,10 +232,21 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertEqual(note.proposals, 1)
     let bytes = try XCTUnwrap(defaults.data(forKey: "taskNotes.v1"))
     XCTAssertNil(bytes.range(of: Data(row.title.utf8)))
-    restored.forget(note.id)
+    XCTAssertTrue(restored.saved.isEmpty)
+    restored.restore(note.id, enabled: true)
+    let reloaded = TaskNotes(defaults: defaults)
+    XCTAssertEqual(reloaded.saved.first?["goal"] as? String, note.text)
+    var done = try XCTUnwrap(snapshot["items"] as? [Message])
+    done[0]["bookmark"] = note.key
+    done[0]["status"] = "finished"
+    done[0]["steps"] = 4
+    reloaded.update(try XCTUnwrap(TaskRow.decode(["items": done])))
+    XCTAssertTrue(TaskNotes(defaults: defaults).saved.isEmpty)
+    XCTAssertEqual(reloaded.items.first?.steps, 4)
+    reloaded.forget(note.id)
     XCTAssertTrue(TaskNotes(defaults: defaults).items.isEmpty)
-    for i in 1...16 { XCTAssertTrue(restored.save("Note \(i)", for: row)) }
-    XCTAssertFalse(restored.save("One too many", for: row))
+    for i in 1...16 { XCTAssertTrue(reloaded.save("Note \(i)", for: row)) }
+    XCTAssertFalse(reloaded.save("One too many", for: row))
     defaults.set(Data([0]), forKey: "taskNotes.v1")
     XCTAssertFalse(TaskNotes(defaults: defaults).save("Overwrite", for: row))
     XCTAssertEqual(defaults.data(forKey: "taskNotes.v1"), Data([0]))

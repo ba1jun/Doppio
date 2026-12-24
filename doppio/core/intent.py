@@ -19,6 +19,7 @@ async def classify(
     windows=None,
     direct=None,
     non_editing_page=False,
+    interrupted=None,
 ):
     routes = {
         "command": "An instruction, question or correction, including a request to type text into a field",
@@ -121,6 +122,13 @@ async def classify(
         )
     if source == "speech":
         routes.update(TASK_INTENTS)
+        if interrupted:
+            context["interrupted_task"] = interrupted
+            hint += (
+                "Use the interrupted task only to interpret the new utterance. An unrelated conversation "
+                "is ignore. A factual addition is supplement_task. A changed goal or scope for that "
+                "task is revise_task. Only an explicit handback or resume grants a request to continue. "
+            )
     if "content" in routes:
         hint += (
             "Distinguish an edit instruction from the words to be recorded. A request to enter "
@@ -285,6 +293,7 @@ async def interpret(
     windows=None,
     direct=None,
     non_editing_page=False,
+    interrupted=None,
 ) -> str:
     """Resolve a direct operation when possible. General typed requests need no classification."""
     manual = state.delegation == "play"
@@ -304,6 +313,7 @@ async def interpret(
             False,
             [],
             state.clarification,
+            interrupted=interrupted,
             continuous=continuous,
             windows=windows,
             direct=direct,
@@ -315,6 +325,7 @@ async def interpret(
         state.memory,
         manual,
         visible,
+        interrupted=interrupted,
         continuous=continuous,
         windows=windows,
         direct=direct,

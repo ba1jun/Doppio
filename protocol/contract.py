@@ -108,7 +108,18 @@ class Reply(Envelope):
     spoken: bool
 
 
+class Milestone(Strict):
+    step: Counter
+    operation: str = Field(pattern="^[a-z_]{1,32}$")
+    outcome: Literal["pending", "unconfirmed", "acknowledged", "observed"]
+
+
 class TaskRow(Strict):
+    parent: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    bookmark: str | None = Field(default=None, pattern="^[0-9a-f]{32}$")
+    handoff: bool = False
+    resumable: bool = False
+    progress: list[Milestone] = Field(default_factory=list, max_length=12)
     id: int = Field(gt=0, le=2**63 - 1)
     title: str = Field(max_length=72)
     status: Status
@@ -118,6 +129,7 @@ class TaskRow(Strict):
 
 
 class TaskSnapshot(Envelope):
+    automatic: bool = False
     event: Literal["tasks"]
     items: list[TaskRow] = Field(max_length=TASK_LIMIT)
 

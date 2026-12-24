@@ -7,6 +7,7 @@ import SwiftUI
   @Published var reply = ""
   @Published private(set) var taskRows: [TaskRow] = []
   let taskNotes: TaskNotes
+  @Published private(set) var automaticReturn = false
   @Published var partial = ""
   @Published private(set) var recentUtterances: [String] = []
   private var lastUtteranceTurn = 0
@@ -475,7 +476,7 @@ import SwiftUI
       ClientMessage.start(
         epoch: session, mic: mic, voice: voice, control: control, proactive: proactive,
         assisted: assisted, pace: pace, effort: effort, instructions: instructions,
-        apps: Adapters.availableApps))
+        apps: Adapters.availableApps, saved: taskNotes.saved))
     capture.start(front)
     frameReady = capture.ready
     scheduleDeadline(session)
@@ -551,6 +552,16 @@ import SwiftUI
     case pause, resume, cancel
   }
 
+  var canChangeReturn: Bool {
+    active && !hold && !busy && review == nil && draft.isEmpty && awaitingTakeover == nil
+  }
+
+  func changeReturn(_ enabled: Bool) {
+    guard canChangeReturn, enabled != automaticReturn else { return }
+    draft = enabled ? "/auto on" : "/auto off"
+    submit()
+  }
+
   func canManage(_ row: TaskRow) -> Bool {
     active && !hold && review == nil && draft.isEmpty && awaitingTakeover == nil
       && taskRows.contains(row)
@@ -561,7 +572,9 @@ import SwiftUI
     guard canManage(row) else { return }
     switch (control, row.status) {
     case (.pause, .running), (.pause, .waiting): draft = "/pause"
-    case (.resume, .paused) where row.proposals == 0: draft = "/resume \(row.id)"
+    case (.resume, .paused), (.resume, .review):
+      guard row.resumable else { return }
+      draft = "/resume \(row.id)"
     case (.cancel, .running), (.cancel, .paused), (.cancel, .waiting), (.cancel, .watching),
       (.cancel, .review):
       draft = "/cancel \(row.id)"
@@ -766,6 +779,7 @@ import SwiftUI
     committedAt = nil
     active = false
     taskRows = []
+    automaticReturn = false
     request = nil
     independentAudio = false
     paused = !stop
@@ -977,7 +991,11 @@ import SwiftUI
       }
       _ = answer(text, id: id, spoken: true)
     case .tasks:
-      if let rows = TaskRow.decode(msg) { taskRows = rows }
+      if let rows = TaskRow.decode(msg) {
+        taskRows = rows
+        automaticReturn = msg["automatic"] as? Bool ?? false
+        taskNotes.update(rows)
+      }
     case .reply: reply = msg["text"] as? String ?? ""
     case .question:
       compact = false

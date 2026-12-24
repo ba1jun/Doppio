@@ -380,7 +380,10 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
     if state.get("resumed_task"):
         parts.append(
             "Resume only the paused goal, respecting its latest revision. Inspect the current view "
-            "and plan anew. Prior plans and approvals grant no authority. Ask for a fresh explicit "
+            "and plan anew. Treat additional facts as context only. Account for the user's manual "
+            "changes and skip already satisfied steps. An observed change is not proof of delivery. "
+            "Never repeat a prior effect to verify it. For a previous session offer guidance only. "
+            "Prior plans and approvals grant no authority. Ask for a fresh explicit "
             "instruction before sending, purchasing, capturing or overwriting."
         )
     if "turn_steps_left" in state:

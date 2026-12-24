@@ -491,9 +491,11 @@ async def plan_steps(
     initial: Plan | None = None,
     table: DirectChoices | None = None,
     instruction: DirectChoices | None = None,
-    resumed_task: dict[str, str] | None = None,
+    resumed_task: dict | None = None,
 ) -> None:
     proactive = source == "proactive"
+    if work.task and guide:
+        work.task.guidance_only = True
     progress = Progress()
     opened_views: set[str] = set()
     navigation_progress = ""
@@ -584,7 +586,21 @@ async def plan_steps(
             allowed = {"style_text"}
         if resumed_task:
             # A reference to a past goal never supplies fresh consent for a protected effect.
-            allowed -= {"send", "send_visible", "round", "photo", "compose", "revise"}
+            allowed -= {
+                "send",
+                "send_visible",
+                "round",
+                "photo",
+                "compose",
+                "revise",
+                "play",
+                "track",
+                "clock",
+                "video",
+                "scan",
+            }
+            if resumed_task["from_previous_session"]:
+                allowed &= {"ask", "fail", "done", "overlay"}
         state = snapshot(work, text, source, frame, allowed)
         if resumed_task:
             state["resumed_task"] = resumed_task
@@ -592,6 +608,8 @@ async def plan_steps(
             state["current_request"] = f"{text}\nPaused goal: {resumed_task['goal']}" + (
                 f"\nLast user revision: {resumed_task['revision']}" if resumed_task["revision"] else ""
             )
+            if resumed_task["details"]:
+                state["current_request"] += "\nAdditional facts: " + "\n".join(resumed_task["details"])
         if answered:
             state["pending_question"] = answered
         if selected:
@@ -975,6 +993,12 @@ async def plan_steps(
         work.ui.check_current()
         if proactive and (not frame or not frame.same_view(work.desktop.frame)):
             return
+        if resumed_task and (
+            not frame
+            or not frame.same_view(work.desktop.frame)
+            or work.desktop.frame.surface_seq > frame.seq
+        ):
+            raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         stage = state.get("navigation_progress")
         goal.check_replay(action)
         if indexed_binding and not indexed_binding.current(work.desktop):

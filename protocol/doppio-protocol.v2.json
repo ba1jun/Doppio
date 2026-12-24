@@ -411,6 +411,14 @@
           "title": "Revision",
           "type": "boolean"
         },
+        "saved": {
+          "items": {
+            "$ref": "#/$defs/SavedTask"
+          },
+          "maxItems": 16,
+          "title": "Saved",
+          "type": "array"
+        },
         "voice": {
           "default": false,
           "title": "Voice",
@@ -1099,6 +1107,39 @@
         "ms"
       ],
       "title": "Metric",
+      "type": "object"
+    },
+    "Milestone": {
+      "additionalProperties": false,
+      "properties": {
+        "operation": {
+          "pattern": "^[a-z_]{1,32}$",
+          "title": "Operation",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "pending",
+            "unconfirmed",
+            "acknowledged",
+            "observed"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "step": {
+          "maximum": 9223372036854775807,
+          "minimum": 0,
+          "title": "Step",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "step",
+        "operation",
+        "outcome"
+      ],
+      "title": "Milestone",
       "type": "object"
     },
     "Move": {
@@ -1987,6 +2028,42 @@
       "title": "Sample",
       "type": "object"
     },
+    "SavedTask": {
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Key",
+          "type": "string"
+        },
+        "proposals": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "title": "Proposals",
+          "type": "integer"
+        },
+        "steps": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "title": "Steps",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "goal",
+        "steps",
+        "proposals"
+      ],
+      "title": "SavedTask",
+      "type": "object"
+    },
     "Scan": {
       "additionalProperties": false,
       "properties": {
@@ -2431,11 +2508,51 @@
     "TaskRow": {
       "additionalProperties": false,
       "properties": {
+        "bookmark": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bookmark"
+        },
+        "handoff": {
+          "default": false,
+          "title": "Handoff",
+          "type": "boolean"
+        },
         "id": {
           "exclusiveMinimum": 0,
           "maximum": 9223372036854775807,
           "title": "Id",
           "type": "integer"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent"
+        },
+        "progress": {
+          "items": {
+            "$ref": "#/$defs/Milestone"
+          },
+          "maxItems": 12,
+          "title": "Progress",
+          "type": "array"
         },
         "proposals": {
           "maximum": 9223372036854775807,
@@ -2452,6 +2569,11 @@
           ],
           "title": "Receipt",
           "type": "string"
+        },
+        "resumable": {
+          "default": false,
+          "title": "Resumable",
+          "type": "boolean"
         },
         "status": {
           "enum": [
@@ -2493,6 +2615,11 @@
     "TaskSnapshot": {
       "additionalProperties": false,
       "properties": {
+        "automatic": {
+          "default": false,
+          "title": "Automatic",
+          "type": "boolean"
+        },
         "epoch": {
           "maximum": 9223372036854775807,
           "minimum": 0,

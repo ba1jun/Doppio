@@ -135,11 +135,16 @@ class NativeDesktop:
         metric: Metric,
         ensure_current: Callable[[], None],
         permitted: Callable[[], bool],
+        *,
+        observed: Callable[[], None] | None = None,
+        require_review: Callable[[dict], bool] | None = None,
     ):
         self.emit = emit
         self.metric = metric
         self.ensure_current = ensure_current
         self.permitted = permitted
+        self.observed = observed
+        self.require_review = require_review
         self.frame: Frame | None = None
         self.windows: tuple[WindowEntry, ...] = ()
         self.controls: list[dict] = []
@@ -573,6 +578,8 @@ class NativeDesktop:
                                 continue
                         if current.image != before.image:
                             self.metric("observed_change", 1)
+                            if self.observed and before.same_surface(current):
+                                self.observed()
                         return current
                     # Single event loop. Register without yielding between the scan and wait.
                     self.changed.clear()
@@ -643,6 +650,8 @@ class NativeDesktop:
         current = self.frame
         if not self.permitted() or not frame or not current or not frame.same_surface(current):
             raise Rejected("Control requires an approved, current window")
+        if self.require_review and self.require_review(action):
+            routine = False
         if approval is not None and (
             approval not in {"purchase", "admin"}
             or routine
