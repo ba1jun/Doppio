@@ -54,6 +54,16 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
             self.work, 1, request, request.local[0] if request.local else intent
         )
 
+    async def test_review_does_not_grant_automatic_continuation_after_a_revision(self):
+        task = (await self.admit("Review the draft")).task
+        task.obsolete = True
+        self.manager.interrupt(self.work.state, 1, self.frame, manual=False)
+        self.assertEqual(task.status, "review")
+        self.assertIsNone(await self.admit("Only check references", "revise_task"))
+        self.assertEqual(task.changes, [("revision", "Only check references")])
+        self.assertIsNone(self.manager.book.current)
+        self.assertIsInstance(await self.admit("/resume 1"), Continuation)
+
     async def test_owner_must_still_be_current_when_admitting_a_classified_request(self):
         request = self.manager.prepare(self.work, Request.parse("Review the draft", "typed"))
         self.assertEqual(self.manager.snapshot()["items"], [])

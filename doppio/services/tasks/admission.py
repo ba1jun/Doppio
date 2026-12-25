@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from ...domain.context import Conversation, Frame
 from ...domain.decisions import Rejected
-from ...domain.tasks import TASK_INTENTS, Task, TaskBook
+from ...domain.tasks import TASK_INTENTS, TERMINAL, Task, TaskBook, surface
 from .commands import command, manage
 
 
@@ -29,10 +29,40 @@ class Start:
 class Resume:
     task: Task
     automatic: bool = False
-    revision: str = ""
-    supplement: str = ""
+    amended: str = ""
     answer: str = ""
-    amend_only: bool = False
+
+
+def amend_task(
+    book: TaskBook,
+    frame: Frame | None,
+    item: Task,
+    intent: str,
+    text: str,
+    *,
+    explicit: bool = False,
+    grouped: bool = False,
+) -> Resume | str:
+    """Store an amendment once. Only ongoing work may implicitly request fresh planning."""
+    if (
+        intent not in {"revise_task", "supplement_task"}
+        or book.records.get(item.id) is not item
+        or item.status in TERMINAL
+        or item.status == "watching"
+        or item.queued
+    ):
+        raise Rejected("Choose an editable foreground task.")
+    if blocked := book.blockers(item):
+        raise Rejected(f"Waiting for {blocked}.")
+    if not item.target or surface(frame) != item.target:
+        raise Rejected("Return to the original foreground window before updating this task.")
+    # A revision can clear obsolete evidence. Decide authority before that happens.
+    attached = item is book.current or item is book.interrupted
+    ongoing = attached and item.status != "review" and not item.needs_review
+    item.amend(text if intent == "revise_task" else "", text if intent == "supplement_task" else "")
+    if grouped or item.handoff or not (explicit or ongoing):
+        return f"Updated #{item.id}. Use /resume {item.id} when ready."
+    return Resume(item, amended=text)
 
 
 def admit(
@@ -71,12 +101,9 @@ def admit(
                 return "Provide the correction or additional detail."
         if not item or item.queued or (intent == "handback_task" and not item.handoff):
             return "Choose a paused task with /resume NUMBER or give a new instruction."
-        return Resume(
-            item,
-            amend_only=not local and not book.current and not book.interrupted,
-            revision=text if intent == "revise_task" else "",
-            supplement=text if intent == "supplement_task" else "",
-        )
+        if intent == "handback_task":
+            return Resume(item)
+        return amend_task(book, frame, item, intent, text, explicit=bool(local))
     if intent == "insert_task":
         return Start("command", book.insert(state, text, frame))
     if local or intent in TASK_INTENTS:
