@@ -57,7 +57,7 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
             {"alternatives": [{"op": "search", "query": " "}]},
             {"alternatives": [{"op": "search", "query": "x", "url": "https://example.org"}]},
             {"alternatives": [{"op": "send"}], "more": True},
-            {"alternatives": [{"op": "done"}], "subgoals": ["one"]},
+            {"alternatives": [{"op": "done"}], "subgoals": []},
             {"alternatives": [{"op": "done"}], "subgoals": ["x"] * 7},
             {"alternatives": [{"op": "done"}], "subgoals": ["a", "b" * 121]},
             {"alternatives": [{"op": "done"}], "subgoals": ["a", {"op": "click"}]},
