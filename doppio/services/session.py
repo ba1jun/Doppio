@@ -10,19 +10,17 @@ from ..adapters.desktop import NativeDesktop
 from ..config import SERVICES, Config
 from ..core.agent import execute, plan_steps
 from ..core.ports import Policy, Voice
-from ..core.scope import asks_for_instructions
-from ..core.workflows.checklist import StaleChecklist, review_checklist
 from ..core.workflows.context import Work
 from ..domain import events
 from ..domain.actions import Overlay
 from ..domain.context import Conversation, Frame, Settings
 from ..domain.decisions import LocalAudioError, Rejected, Uncertain
-from ..domain.tasks import TASK_INTENTS, Task, TaskBook, surface
+from ..domain.tasks import TaskBook
 from .intent import IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
 from .playback import play
-from .tasks import check_watches, command, manage, reconcile
+from .tasks import Continuation, Request, Start, TaskManager
 from .voice import VoiceInput
 
 
@@ -65,24 +63,17 @@ class SessionController:
         self._closed = False
         self.settings: Settings | None = None
         self.state = Conversation()
-        self.tasks = TaskBook()
         self.task_updates = False
-        self._task_proposal: str | None = None
-        self._turn_reply = ""
-        self._speech_interruption: Task | None = None
+        self.task_manager = TaskManager(self._publish_tasks)
         self.scheduler = Jobs(self._finished)
         self.jobs = self.scheduler.active
         self.desktop = NativeDesktop(
             self.emit,
             self.record,
             self.check_current,
-            lambda: (
-                self.active
-                and self.settings.control
-                and not (self.tasks.current and self.tasks.current.guidance_only)
-            ),
-            observed=self._observed,
-            require_review=self._review_resumed,
+            lambda: self.active and self.settings.control and not self.task_manager.guidance_only,
+            observed=self.task_manager.record_observation,
+            require_review=lambda action: self.task_manager.check_action(action, self.frame),
         )
         self.intents = IntentCache(
             policy,
@@ -123,31 +114,21 @@ class SessionController:
     def marks(self) -> dict[str, dict]:
         return self.state.marks
 
-    def _review_resumed(self, action: dict) -> bool:
-        item = self.tasks.current
-        if not item or not item.resumed:
-            return False
-        item.check_new_action(action, self.frame)
-        return True
-
-    def _observed(self) -> None:
-        if self.tasks.current:
-            self.tasks.current.observed()
-            self._publish_tasks()
+    @property
+    def tasks(self) -> TaskBook:
+        """The session's task book, also used for read-only intent context."""
+        return self.task_manager.book
 
     def _publish_tasks(self) -> None:
         if self.task_updates and self.active:
-            self.emit(
-                "tasks",
-                automatic=self.tasks.automatic,
-                items=[t.snapshot() for t in reversed(self.tasks.records.values())],
-            )
+            snapshot = self.task_manager.snapshot()
+            self.emit("tasks", automatic=snapshot["automatic"], items=snapshot["items"])
 
     def emit(self, event: str, **fields) -> None:
-        if event == "action" and self.tasks.current:
-            # Even a lost receipt leaves a possible effect. Never restore its authority.
-            self.tasks.current.propose(fields["action"], bool(fields.get("approval")))
-            self._task_proposal = fields["id"]
+        if event == "action":
+            self.task_manager.record_proposal(
+                fields["id"], fields["action"], bool(fields.get("approval"))
+            )
         if event == "pcm" and self.confirmation:
             fields["confirmation"] = self.confirmation.id
         if event in {"listening", "question", "reply"}:
@@ -200,9 +181,9 @@ class SessionController:
                 return
             self.emit("error", message=f"{name} · {describe(error)}")
         if name == "work":
+            self.task_manager.end_turn()
             self._close_question()
             self.record("work_done", 1)
-            self._turn_reply = ""
             self.first_output = None
             self.emit("idle")
 
@@ -210,15 +191,21 @@ class SessionController:
         if not self.active or asyncio.current_task() is not self.jobs.get("work"):
             raise asyncio.CancelledError
 
-    def revoke(self, *, takeover: int = 0) -> None:
+    def revoke(
+        self, *, takeover: int = 0, speech_onset: bool = False, submission: Request | None = None
+    ) -> None:
         self.confirmation = None
         self._spoken_review = None
         if "work" in self.jobs and not self.jobs["work"].done():
             self.record("work_cancelled", 1)
-        self._task_proposal = None
-        self._turn_reply = ""
-        self._speech_interruption = None
-        self.tasks.interrupt(self.state, self.epoch, self.frame, manual=bool(takeover))
+        self.task_manager.interrupt(
+            self.state,
+            self.epoch,
+            self.frame,
+            manual=bool(takeover),
+            speech_onset=speech_onset,
+            submission=submission,
+        )
         self.turn += 1
         self.first_output = None
         self.scheduler.cancel("work")
@@ -246,10 +233,7 @@ class SessionController:
                     self.record("interrupted_" + name, 1)
             if self.desktop.pending:
                 self.record("interrupted_review", 1)
-        current = self.tasks.current
-        self.revoke()
-        if current and current is self.tasks.interrupted:
-            self._speech_interruption = current
+        self.revoke(speech_onset=True)
         self.record("speech_onset", 1)
 
     def _waiting(self, token: str) -> bool:
@@ -300,12 +284,10 @@ class SessionController:
         self.scheduler.cancel_all(keep=None if forget else "limit")
         self.microphone.reset()
         self.desktop.reset()
-        self.tasks.stop_watches()
-        self.tasks.automatic = False
+        self.task_manager.shutdown(forget=forget)
         if forget:
             self._session_deadline = 0.0
             self.state.forget()
-            self.tasks.clear()
         else:
             self.state.suspend()
 
@@ -392,15 +374,8 @@ class SessionController:
                 if self.confirmation and msg.id == self.confirmation.id:
                     self._close_question()
                 pending = self.desktop.pending.get(msg.id)
-                if (
-                    msg.id == self._task_proposal
-                    and self.tasks.current
-                    and pending is not None
-                    and not pending.done()
-                ):
-                    self._task_proposal = None
-                    self.tasks.current.acknowledge(msg.result == "ok")
-                    self._publish_tasks()
+                if pending is not None and not pending.done():
+                    self.task_manager.record_receipt(msg.id, msg.result == "ok")
                 self.desktop.receive(msg)
             case events.Confirmation():
                 self._confirmation(msg)
@@ -437,13 +412,18 @@ class SessionController:
                 held.final = text
                 self.emit("confirmation_text", id=held.id, text=text)
             return
+        request = Request.parse(text, source)
         if source == "typed":
+            try:
+                self.task_manager.preserve_pending(request, control=self.settings.control)
+            except Rejected as exc:
+                self.revoke(submission=request)
+                self.emit("error", message=str(exc))
+                return
             self.microphone.supersede()
             if self.desktop.awaiting_evidence:
                 self.state.interrupt(self.turn, awaiting_evidence=True)
-        interrupted = self._speech_interruption if source == "speech" else None
-        self.revoke()
-        self._speech_interruption = interrupted
+        self.revoke(submission=request)
         self.last_activity = time.monotonic()
         if len(text) > 5000:
             self.emit("error", message="Instruction too long")
@@ -484,126 +464,31 @@ class SessionController:
 
     async def run(self, text: str, source: str) -> None:
         self.check_current()
+        request = Request.parse(text, source)
+        work = self._work()
         try:
-            await self._run_turn(text, source)
-            while True:
-                self.check_current()
-                item = self.tasks.current
-                if (
-                    item
-                    and item.status == "running"
-                    and item.checklist
-                    and not item.incomplete
-                    and not self.state.clarification
-                ):
-                    if await review_checklist(self._work(), item) != "done":
-                        self.reply(
-                            f"#{item.id} · Some results still need review. Use /tasks {item.id} for details.",
-                            spoken=False,
-                        )
-                finished = self.tasks.finish(self.state, failed=False)
-                if not finished or finished.status != "finished":
-                    break
-                parent = self.tasks.parent_of(finished)
-                if not parent:
-                    break
-                if not await self._offer(parent, source):
-                    break
+            prepared = self.task_manager.prepare(work, request)
+            if prepared:
+                await self._run_turn(work, prepared)
+            while continuation := await self.task_manager.finish(work, self.epoch, request.source):
+                await self._continue(continuation, request.source)
         except Exception as error:
             if asyncio.current_task() is self.jobs.get("work"):
-                item = self.tasks.current
-                if isinstance(error, StaleChecklist) or (
-                    item and item.resumed and isinstance(error, Rejected)
-                ):
-                    self.tasks.interrupt(self.state, self.epoch, self.frame, manual=False)
-                else:
-                    self.tasks.finish(self.state, failed=True)
+                self.task_manager.fail(work, self.epoch, error)
             raise
 
-    async def _offer(self, item: Task, source: str) -> bool:
-        self.tasks.offered = item.id
-        if self.tasks.automatic and not (item.handoff or item.needs_review or item.bookmark):
-            return await self._resume(item, source, automatic=True)
-        if item.needs_review:
-            message = f"#{item.id} needs review. Inspect the result before giving a new instruction."
-        else:
-            message = f"Return to task #{item.id}? Use /resume {item.id}."
-        self.reply(f"{self._turn_reply}\n\n{message}".strip(), spoken=False)
-        return False
-
-    async def _resume(
-        self, item: Task, source: str, *, automatic=False, revision="", supplement="", answer=""
-    ) -> bool:
-        try:
-            if revision or supplement or (answer and item.checklist):
-                if not item.target or surface(self.frame) != item.target:
-                    raise Rejected("Return to the original foreground window before updating this task.")
-                item.amend(revision, supplement or answer)
-                if item.handoff:
-                    self.reply(
-                        f"Updated #{item.id}. You have control. Use /resume {item.id} when ready.",
-                        spoken=False,
-                    )
-                    return False
-            result = await reconcile(self, item, automatic=automatic)
-        except Rejected as exc:
-            self.reply(str(exc), spoken=False)
-            return False
-        self.check_current()
-        self.tasks.detach(self.state)
-        self.tasks.offered = None
-        self.tasks.current = item
-        if item.bookmark:
-            item.target = surface(self.frame)
-        item.resumed = True
-        item.guidance_only |= not self.settings.control or asks_for_instructions(item.goal)
-        item.incomplete = False
-        item.status = "running"
-        self.state.memory = item.summary
-        context = item.context()
-        item.handoff = False
-        if result == "done":
-            self.reply(f"#{item.id} · The requested result is already visible.", spoken=False)
-            return True
-        self.state.clarification = item.question
-        if item.question and not (revision or supplement or answer):
-            item.status = "waiting"
-            self.reply(item.question["question"], spoken=False)
-            self.emit("question")
-            return False
-        # Never send an ignored utterance or a completed child's text as the parent's request.
-        text = revision or supplement or answer or "Resume the paused task."
-        self.state.spans.append({"turn": self.turn, "source": source, "text": text})
+    async def _continue(self, plan: Continuation, source: str) -> None:
         self._publish_tasks()
         await plan_steps(
-            replace(self._work(), task=item),
-            text,
+            replace(self._work(), task=plan.task),
+            plan.text,
             source,
-            guide=item.guidance_only,
-            resumed_task=context,
+            guide=plan.task.guidance_only,
+            resumed_task=plan.context,
         )
-        return True
 
-    async def _run_turn(self, text: str, source: str) -> None:
-        work = self._work()
-        interrupted = self._speech_interruption
-        self._speech_interruption = None
-        local = command(text) if source == "typed" else None
-        if local and local[0] == "new_task":
-            if not local[1]:
-                self.reply("Use /new followed by an instruction.", spoken=False)
-                return
-            inserted = self.tasks.insert(self.state, local[1], self.frame)
-            inserted.guidance_only = not self.settings.control
-            self._publish_tasks()
-            text = local[1]
-            local = None
-        # A typed command can be paused while routing is still in flight.
-        # Never create a task for speculative or ignored microphone input.
-        if source == "typed" and not local and not self.tasks.current:
-            created = self.tasks.begin(text, self.frame)
-            created.guidance_only = not self.settings.control
-            self._publish_tasks()
+    async def _run_turn(self, work: Work, request: Request) -> None:
+        text, source, local = request.text, request.source, request.local
         started = time.monotonic()
         origin = self.frame
         awaiting_controls = not self.desktop.controls and not self.desktop.shortcut_scope
@@ -644,75 +529,34 @@ class SessionController:
             or (route and not route.frame.same_surface(origin))
         ):
             raise Rejected("Window changed before the move. No key was sent.")
-        if intent == "ignore" and interrupted and interrupted is self.tasks.interrupted:
-            await self._offer(interrupted, source)
-            return
-        if source == "proactive" or intent in {"ignore", "cancel", "stop"}:
-            if intent == "cancel":
-                self.tasks.cancel_current()
-            await execute(work, text, source, intent, route, direct=direct)
-            return
-        if intent in {"revise_task", "supplement_task", "handback_task"}:
-            item = self.tasks.interrupted or self.tasks.current
-            if not item and local:
-                try:
-                    item = self.tasks.select("")
-                except Rejected as exc:
-                    self.reply(str(exc), spoken=False)
-                    return
-            if local:
-                text = local[1]
-                if not text:
-                    self.reply("Provide the correction or additional detail.", spoken=False)
-                    return
-            if not item or (intent == "handback_task" and not item.handoff):
-                self.reply(
-                    "Choose a paused task with /resume NUMBER or give a new instruction.", spoken=False
+        decision = await self.task_manager.admit(work, self.epoch, request, intent)
+        if isinstance(decision, Continuation):
+            await self._continue(decision, source)
+        elif isinstance(decision, Start):
+            if decision.intent in {"reply_only", "screen_reply"}:
+                # An aside must not answer a pending question or inherit a desktop shortcut.
+                state = replace(self.state, clarification=None)
+                await plan_steps(
+                    replace(work, state=state), text, source, guide=True, intent=decision.intent
                 )
+                if not self.tasks.current and not self.tasks.interrupted:
+                    self.state.memory = state.memory
                 return
-            await self._resume(
-                item,
-                source,
-                revision=text if intent == "revise_task" else "",
-                supplement=text if intent == "supplement_task" else "",
+            if decision.intent != intent:
+                # A reclassified request must not inherit a shortcut from another goal.
+                route = direct = None
+            await execute(
+                replace(work, task=decision.task), text, source, decision.intent, route, direct=direct
             )
-            return
-        if intent == "insert_task":
-            item = self.tasks.insert(self.state, text, self.frame)
-            intent, route, direct = "command", None, None
-        elif local or intent in TASK_INTENTS:
-            arg = local[1] if local else text if intent == "watch_task" else ""
-            if intent == "resume_task" and not arg and self.tasks.offered:
-                arg = str(self.tasks.offered)
-            try:
-                result = manage(self.tasks, self.state, self.frame, intent, arg, self.settings.proactive)
-            except Rejected as exc:
-                result = str(exc)
-            if isinstance(result, str):
-                self.reply(result, spoken=False)
-                return
-            await self._resume(result, source)
-            return
-        elif (
-            self.tasks.current
-            and (self.tasks.current.resumed or self.tasks.current.checklist)
-            and self.tasks.current.status == "waiting"
-        ):
-            # A clarification cannot route a restored task through a direct desktop shortcut.
-            await self._resume(self.tasks.current, source, answer=text)
-            return
-        else:
-            item = self.tasks.begin(text, self.frame)
-        item.guidance_only |= not self.settings.control
-        work = replace(work, task=item)
-        self._publish_tasks()
-        await execute(work, text, source, intent, route, direct=direct)
 
     def overlay(self, action: Overlay) -> None:
         self.emit("overlay", marks=self.state.update(action))
 
+    def suggest(self, text: str) -> None:
+        self.task_manager.suggest(self._work(), text)
+
     def reply(self, text: str, *, spoken: bool) -> None:
-        self._turn_reply = text
+        self.task_manager.record_reply(text)
         self.emit("reply", text=text, spoken=spoken)
         if spoken:
             self._speak(text)
@@ -760,10 +604,10 @@ class SessionController:
                 and self.frame.foreground
                 and policy.due(self.frame, time.monotonic(), self.last_activity, busy)
             ):
-                if self.tasks.watches(self.frame):
-                    self.scheduler.start("work", check_watches(self, self.frame))
-                else:
-                    self.scheduler.start("work", self.run("Offer guidance only if useful.", "proactive"))
+                review = self.task_manager.background(self._work(), self.epoch, self.frame)
+                self.scheduler.start(
+                    "work", review or self.run("Offer guidance only if useful.", "proactive")
+                )
 
     async def close(self) -> None:
         if self._closed:

@@ -650,7 +650,7 @@ class TaskBook:
             return
         if failed:
             item.status = "review" if item.attempted else "failed"
-        elif item.checklist and item.checklist.result != "done":
+        elif not item.completion or self.blockers(item):
             item.status = "review"
         else:
             item.status = "finished"

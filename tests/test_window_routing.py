@@ -297,9 +297,9 @@ class WindowSession(unittest.IsolatedAsyncioTestCase):
                     window="window-" + A,
                     items=[dict(id="f" * 16, role="AXFocusedField", label="Private text")],
                 )
-                return dict(routing="general", window="ask", visibility="inspect")
+                return dict(intent="command", routing="general", window="ask", visibility="inspect")
             self.assertTrue(state["foreground_editor"])
-            return dict(routing="general", window="w0", visibility="inspect")
+            return dict(intent="command", routing="general", window="w0", visibility="inspect")
 
         self.models.ask.side_effect = vote
         self.send("say", text="Select the last word of this paragraph.")

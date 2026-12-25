@@ -156,12 +156,20 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
 class LifetimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.policy = AsyncMock()
+        self.policy.ask.return_value = {"intent": "command"}
         self.policy.config = config()
         self.policy.metric = Mock()
         self.policy.reason.return_value = plan("click", x=0.5, y=0.5)
         self.policy.select.side_effect = lambda p, *_: p.alternatives[0]
         self.events = []
-        self.session = Session(self.policy, self.events.append)
+        self.reply_ready = asyncio.Event()
+
+        def receive(event):
+            self.events.append(event)
+            if event["event"] == "reply":
+                self.reply_ready.set()
+
+        self.session = Session(self.policy, receive)
         self.addAsyncCleanup(self.session.close)
         self.send("control", mode="start", control=True)
         self.send("frame", app="a", window="scope", seq=1, image="first")
@@ -427,6 +435,234 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 2)
         self.assertEqual(self.policy.reason.await_args.args[0]["source"], "proactive")
 
+    async def test_superseded_or_unresolved_admission_never_creates_a_record(self):
+        started = asyncio.Event()
+
+        async def late(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return {"intent": "command"}
+
+        self.session.task_updates = True
+        self.policy.ask.side_effect = late
+        self.send("say", text="Prepare a report")
+        await asyncio.wait_for(started.wait(), 1)
+        self.assertFalse(self.session.tasks.records)
+        self.policy.ask.side_effect = Uncertain("Unresolved")
+        self.send("say", text="Another request")
+        await self.settle()
+        self.assertFalse(self.session.tasks.records)
+        self.assertFalse(any(event["items"] for event in self.output("tasks")))
+        self.assertTrue(self.output("error"))
+        self.policy.reason.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_ambiguous_update_cannot_modify_either_paused_goal(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which page?")
+        for text in ("Check the report", "/new Check the budget", "/pause"):
+            self.send("say", text=text)
+            await self.settle()
+        self.policy.ask.return_value = {"intent": "unclear_task"}
+        self.send("say", text="Only the first section")
+        await self.settle()
+        state, questions = self.policy.ask.await_args.args
+        self.assertEqual(state["interrupted_task"], {"ambiguous": True})
+        self.assertNotIn("revise_task", questions["intent"]["criteria"])
+        self.assertIn("/resume", self.output("reply")[-1]["text"])
+        self.assertEqual(
+            [(t.status, t.changes) for t in self.session.tasks.records.values()],
+            [("paused", []), ("paused", [])],
+        )
+        self.assertFalse(self.output("action"))
+
+    async def test_reply_only_turns_preserve_task_identity_and_cannot_dispatch(self):
+        self.session.task_updates = True
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Hello")
+        self.policy.ask.return_value = {"intent": "reply_only"}
+        self.send("say", text="Hello")
+        await self.settle()
+        state, image = self.policy.reason.await_args.args[:2]
+        self.assertEqual((state["available_ops"], image), (["done", "fail"], ""))
+        self.assertEqual(self.output("reply")[-1]["text"], "Hello")
+        self.assertFalse(any(row["items"] for row in self.output("tasks")))
+        self.policy.ask.return_value = {"intent": "screen_reply"}
+        self.policy.reason.return_value = plan("click", x=0.5, y=0.5)
+        self.session.heard("start", "")
+        self.session.heard("final", "Which item is highlighted?")
+        await self.settle()
+        self.assertEqual(self.policy.reason.await_args.args[1], "first")
+        self.assertTrue(self.output("error"))
+        self.assertFalse(self.output("action"))
+        self.assertFalse(self.session.tasks.records)
+
+    async def test_aside_answer_and_independent_request_while_waiting(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which year?")
+        self.send("say", text="Prepare the report")
+        await self.settle()
+        question = self.session.state.clarification
+        self.policy.ask.return_value = {"intent": "reply_only"}
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "done"}], say="I am waiting.")
+        self.send("say", text="What are you doing?")
+        await self.settle()
+        self.assertIs(self.session.state.clarification, question)
+        self.assertEqual(self.session.tasks.current.status, "waiting")
+        self.assertEqual(self.session.tasks.current.changes, [])
+        self.policy.ask.return_value = {"intent": "separate_task"}
+        self.send("say", text="Make a shopping list")
+        await self.settle()
+        self.assertEqual([t.status for t in self.session.tasks.records.values()], ["paused", "finished"])
+        self.assertNotIn("pending_question", self.policy.reason.await_args.args[0])
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(self.output("reply")[-1]["text"], "Which year?")
+        self.policy.ask.return_value = {"intent": "command"}
+        self.send("say", text="2025")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].supplements, ["2025"])
+        self.assertEqual(len(self.session.tasks.records), 2)
+
+    async def test_paused_goal_keeps_ordered_corrections_until_explicit_resume(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which format?")
+        for text in ("Draft a report", "/pause"):
+            self.send("say", text=text)
+            await self.settle()
+        for kind, value in (
+            ("revise_task", "Use French"),
+            ("supplement_task", "For investors"),
+            ("revise_task", "Limit to two pages"),
+        ):
+            self.policy.ask.return_value = {"intent": kind}
+            self.send("say", text=value)
+            await self.settle()
+            state, questions = self.policy.ask.await_args.args[:2]
+            self.assertEqual(state["interrupted_task"]["goal"], "Draft a report")
+            self.assertIn(kind, questions["intent"]["criteria"])
+        self.assertEqual(self.session.tasks.records[1].status, "paused")
+        self.assertEqual(len(self.session.tasks.records), 1)
+        self.policy.reason.assert_awaited_once()
+        self.policy.ask.return_value = {"intent": "unclear_task"}
+        self.send("say", text="Change that too")
+        await self.settle()
+        self.assertIn("/resume", self.output("reply")[-1]["text"])
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.reason.return_value = plan()
+        self.policy.ask.return_value = {"intent": "command"}
+        self.send("say", text="Slides")
+        await self.settle()
+        state = self.policy.reason.await_args.args[0]
+        self.assertEqual(
+            state["resumed_task"]["changes"],
+            [
+                {"revision": "Use French"},
+                {"detail": "For investors"},
+                {"revision": "Limit to two pages"},
+                {"detail": "Slides"},
+            ],
+        )
+        self.assertNotIn("Change that too", str(state))
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+
+    async def test_proactive_suggestion_requires_explicit_current_acceptance(self):
+        self.session.cfg.runtime.proactive_seconds = 0.01
+        self.send("control", mode="start", epoch=2, control=True, proactive=True)
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "done"}], say="Review the warning", suggest_task=True
+        )
+        self.send("frame", epoch=2, seq=1, app="a", window="scope", image="warning")
+        await asyncio.wait_for(self.wait_for_reply(), 1)
+        self.assertIn("/accept", self.output("reply")[-1]["text"])
+        self.assertFalse(self.session.tasks.records)
+        self.send("frame", epoch=2, seq=2, app="a", window="scope", image="changed")
+        self.send("say", epoch=2, text="/accept")
+        await self.settle()
+        self.assertFalse(self.session.tasks.records)
+        await asyncio.wait_for(self.wait_for_reply(3), 1)
+        self.send("say", epoch=2, text="/accept")
+        await self.settle()
+        task = self.session.tasks.records[1]
+        self.assertEqual(task.status, "paused")
+        self.assertTrue(task.guidance_only)
+        self.send("say", epoch=2, text="/accept")
+        await self.settle()
+        self.assertEqual(len(self.session.tasks.records), 1)
+        self.policy.reason.return_value = plan("click", x=0.3, y=0.1)
+        self.send("say", epoch=2, text="/resume 1")
+        await self.settle()
+        self.assertNotIn("click", self.policy.reason.await_args.args[0]["available_ops"])
+        self.assertFalse(self.output("action"))
+
+    async def wait_for_reply(self, count=1):
+        while len(self.output("reply")) < count:
+            self.reply_ready.clear()
+            await self.reply_ready.wait()
+
+    async def test_background_batch_updates_only_verified_goals_and_watches(self):
+        self.session.cfg.runtime.proactive_seconds = 0.05
+        self.send("control", mode="start", epoch=2, control=True, proactive=True)
+        self.send("frame", epoch=2, seq=1, app="a", window="scope", image="original")
+        pending = asyncio.Event()
+        release = asyncio.Event()
+
+        async def decide(state, questions, image=""):
+            if "intent" in questions:
+                return {"intent": "command"}
+            if "pending_goals" not in state:
+                return {"progress": "remaining", "g1": "remaining"}
+            if image == "stale":
+                pending.set()
+                await release.wait()
+                return {"t0_progress": "done", "t0_g1": "visible", "w0": "yes"}
+            return {
+                "t0_progress": "done",
+                "t0_g1": "unknown",
+                "t1_progress": "done",
+                "t1_g1": "visible",
+                "w0": "yes",
+            }
+
+        self.policy.ask.side_effect = decide
+        for goal in ("Show totals", "Hide comments"):
+            self.policy.reason.return_value = Plan(
+                alternatives=[{"op": "done"}], say="Done", subgoals=[goal]
+            )
+            self.send("say", epoch=2, text=goal)
+            await self.settle()
+        self.assertEqual([t.status for t in self.session.tasks.records.values()], ["review", "review"])
+        self.assertNotIn("Done", str(self.output("reply")))
+        self.send("say", epoch=2, text="/watch Export complete")
+        await self.settle()
+        self.send("frame", epoch=2, seq=2, app="a", window="scope", image="stale")
+        await asyncio.wait_for(pending.wait(), 1)
+        self.send("frame", epoch=2, seq=3, app="a", window="scope", image="fresh")
+        release.set()
+        await self.settle()
+        self.assertEqual(
+            [t.status for t in self.session.tasks.records.values()], ["review", "review", "watching"]
+        )
+        await asyncio.wait_for(self.wait_for_reply(4), 1)
+        self.assertEqual(
+            [t.status for t in self.session.tasks.records.values()], ["finished", "review", "finished"]
+        )
+        state, questions, image = self.policy.ask.await_args.args
+        self.assertEqual(image, "fresh")
+        self.assertEqual(set(questions), {"w0", "t0_progress", "t0_g1", "t1_progress", "t1_g1"})
+        self.assertEqual(state["pending_goals"]["t1_"]["current_request"], "Show totals")
+        self.assertFalse(self.output("action"))
+        self.assertFalse(self.output("reply")[-1]["spoken"])
+        self.policy.ask.side_effect = None
+        self.policy.ask.return_value = {"t0_progress": "obsolete", "t0_g1": "unknown"}
+        self.send("frame", epoch=2, seq=4, app="a", window="scope", image="document retired")
+        await asyncio.wait_for(self.wait_for_reply(5), 1)
+        self.assertIn("no longer apply", self.output("reply")[-1]["text"])
+        self.assertFalse(self.session.tasks.records[2].snapshot()["resumable"])
+        self.send("say", epoch=2, text="/resume 2")
+        await self.settle()
+        self.assertIn("no longer apply", self.output("reply")[-1]["text"])
+        self.assertFalse(self.output("action"))
+
     async def test_resume_supplement_uses_original_goal_and_latest_view(self):
         started = asyncio.Event()
 
@@ -492,7 +728,8 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.send("say", text="/resume 1")
         await self.settle()
         self.assertIn("fresh", self.output("reply")[-1]["text"])
-        self.policy.ask.assert_not_awaited()
+        self.policy.ask.assert_awaited_once()
+        self.assertEqual(set(self.policy.ask.await_args.args[1]), {"intent"})
         self.send("frame", app="a", window="scope", seq=2, image="manual")
         self.policy.ask.return_value = {"progress": "done"}
         self.send("say", text="/resume 1")
@@ -503,7 +740,15 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.output("action"))
 
     async def test_restart_imports_only_selected_memory_once_without_effect_authority(self):
-        note = {"key": "a" * 32, "goal": "Inspect totals", "steps": 5, "proposals": 2}
+        note = {
+            "key": "a" * 32,
+            "goal": "Inspect totals",
+            "steps": 5,
+            "proposals": 2,
+            "constraints": "Read only",
+            "remaining": "Last row",
+            "priority": "high",
+        }
         self.session.task_updates = True
         self.send("control", mode="stop", epoch=2)
         for epoch in (3, 4):
@@ -518,6 +763,9 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         state = self.policy.reason.await_args.args[0]
         self.assertIn("Inspect totals", state["current_request"])
+        self.assertIn("Read only", state["current_request"])
+        self.assertEqual(state["resumed_task"]["remaining_guidance"], "Last row")
+        self.assertEqual(self.session.tasks.records[1].priority, "high")
         self.assertNotIn("click", state["available_ops"])
         self.assertFalse(self.output("action"))
         self.assertNotIn("Inspect totals", str(self.policy.metric.call_args_list))
@@ -586,7 +834,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.session.heard("start", "")
         self.session.heard("final", "The chart is in euros")
         await self.settle()
-        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertEqual(self.policy.ask.await_count, 3)
         self.assertTrue(self.session.tasks.records[1].handoff)
         self.session.heard("start", "")
         self.session.heard("final", "I'm done, take over")
@@ -602,11 +850,16 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
             Plan(
                 alternatives=[{"op": "click", "x": 0.2, "y": 0.3}],
                 subgoals=["Show totals", "hide notes"],
+                stages=[[1], [2]],
+                focus=[1],
                 more=True,
             ),
             Plan(alternatives=[{"op": "done"}], say="Both changes are visible."),
         ]
-        self.policy.ask.return_value = {"progress": "remaining", "g1": "visible", "g2": "remaining"}
+        self.policy.ask.side_effect = [
+            {"intent": "command"},
+            {"progress": "remaining", "g1": "visible", "g2": "remaining"},
+        ]
         self.send("say", text="Show totals and hide notes")
         await self.settle()
         action = self.output("action")[0]
@@ -614,6 +867,11 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.send("frame", app="a", window="scope", seq=2, image="totals")
         await asyncio.wait_for(self.session.jobs["work"], 2)
         state = self.policy.reason.await_args.args[0]
+        self.assertEqual(state["task_plan"]["next"], 2)
+        task = self.session.tasks.records[1]
+        self.assertEqual(task.progress[0].outcomes, (1,))
+        self.assertEqual(task.evidence[0].milestones, (1,))
+        self.assertEqual(task.evidence[1].milestones, ())
         self.assertEqual(
             state["subgoals"],
             [
@@ -621,7 +879,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
                 {"title": "hide notes", "status": "remaining"},
             ],
         )
-        self.assertEqual(self.policy.ask.await_count, 1)
+        self.assertEqual(self.policy.ask.await_count, 2)
         self.assertEqual(self.session.tasks.records[1].status, "review")
         self.assertNotIn("Both changes", str(self.output("reply")))
         self.send("say", text="/tasks 1")
@@ -629,11 +887,12 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1/2", self.output("reply")[-1]["text"])
         self.assertIn("remaining · hide notes", self.output("reply")[-1]["text"])
         self.send("frame", app="a", window="scope", seq=3, image="both results")
+        self.policy.ask.side_effect = None
         self.policy.ask.return_value = {"progress": "done", "g1": "visible", "g2": "visible"}
         self.send("say", text="/resume 1")
         await self.settle()
         self.assertEqual(self.session.tasks.records[1].status, "finished")
-        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertEqual(self.policy.ask.await_count, 3)
         self.assertEqual(self.policy.reason.await_count, 2)
         self.assertEqual(len(self.output("action")), 1)
 
@@ -655,6 +914,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
             alternatives=[{"op": "fill", "fields": fields}], subgoals=["Start May", "End June"]
         )
         self.policy.ask.side_effect = [
+            {"intent": "command"},
             {"target": "plan", "scope": "other"},
             {"progress": "done", "g1": "visible", "g2": "visible"},
         ]
@@ -663,7 +923,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.send("receipt", id=self.output("action")[0]["id"], result="ok")
         self.send("frame", app="a", window="scope", seq=2, image="")
         await self.settle()
-        self.assertEqual(self.policy.ask.await_count, 1)  # Initial control nomination only.
+        self.assertEqual(self.policy.ask.await_count, 2)  # Intent and initial control nomination only.
         self.assertEqual(self.session.tasks.records[1].status, "running")
         self.send("frame", app="a", window="scope", seq=3, image="filled form")
         await self.settle()
@@ -672,7 +932,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image, "filled form")
         self.assertEqual(set(questions), {"progress", "g1", "g2"})
         self.assertNotIn(fields[0]["id"], str(evidence))
-        self.assertEqual(self.policy.ask.await_count, 2)
+        self.assertEqual(self.policy.ask.await_count, 3)
         self.assertEqual(len(self.output("action")), 1)
 
     async def test_subgoals_bad_excerpts_cannot_become_a_plan(self):
@@ -685,7 +945,9 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
                 await self.settle()
                 self.assertIn("do not match", self.output("error")[-1]["message"])
                 self.assertFalse(self.output("action"))
-                self.policy.ask.assert_not_awaited()
+                self.assertTrue(
+                    all(set(c.args[1]) == {"intent"} for c in self.policy.ask.await_args_list)
+                )
         self.send("say", text="/tasks 99")
         await self.settle()
         self.assertIn("Unknown task", self.output("reply")[-1]["text"])
@@ -724,6 +986,8 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         release = asyncio.Event()
 
         async def pending(*args):
+            if "intent" in args[1]:
+                return {"intent": "command"}
             started.set()
             try:
                 await release.wait()
@@ -767,7 +1031,10 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.send("say", text="Show totals and hide notes")
         await self.settle()
         self.assertEqual(self.session.tasks.records[1].status, "waiting")
-        self.policy.ask.return_value = {"progress": "remaining", "g1": "remaining", "g2": "visible"}
+        self.policy.ask.side_effect = [
+            {"intent": "command"},
+            {"progress": "remaining", "g1": "remaining", "g2": "visible"},
+        ]
         self.policy.reason.return_value = plan()
         self.send("say", text="January")
         await self.settle()
@@ -779,7 +1046,7 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertNotIn("subgoals", self.policy.reason.await_args.args[0])
         self.assertEqual(self.session.tasks.records[1].status, "finished")
-        self.assertEqual(self.policy.ask.await_count, 1)
+        self.assertEqual(self.policy.ask.await_count, 3)
         self.assertFalse(self.output("action"))
 
     async def test_observed_checkpoint_replans_remaining_steps_and_blocks_replay(self):
@@ -1198,3 +1465,27 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.send("receipt", epoch=2, id=action["id"], result="ok")
         await self.settle()
         self.assertEqual(self.session.tasks.records[1].status, "finished")
+
+    async def test_queue_commands_stay_local_and_start_only_one_eligible_goal(self):
+        self.session.task_updates = True
+        for text in (
+            "/queue Read chart",
+            "/queue Read totals",
+            "/priority 2 high",
+            "/after 2 1",
+            "/resume 2",
+        ):
+            self.send("say", text=text)
+            await self.settle()
+        self.policy.ask.assert_not_awaited()
+        self.policy.reason.assert_not_awaited()
+        self.assertIn("#1 paused", self.output("reply")[-1]["text"])
+        self.assertFalse(self.output("tasks")[-1]["items"][0]["resumable"])
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "done"}], say="Reviewed.")
+        self.send("say", text="/next")
+        await self.settle()
+        self.assertEqual(self.policy.reason.await_args.args[0]["resumed_task"]["goal"], "Read chart")
+        self.assertEqual([t.status for t in self.session.tasks.records.values()], ["finished", "paused"])
+        self.assertTrue(self.output("tasks")[-1]["items"][0]["resumable"])
+        self.policy.reason.assert_awaited_once()
+        self.assertFalse(self.output("action"))

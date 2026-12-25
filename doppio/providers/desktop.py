@@ -8,7 +8,7 @@ import aiohttp
 
 from ..domain.actions import Click, Plan
 from ..domain.decisions import Rejected, Uncertain, question
-from ..domain.tasks import TASK_INTENTS
+from ..domain.tasks import TASK_INTENTS, TURN_INTENTS
 from .choices import Abstained
 from .gateway import Models
 from .vision import TextDetail, target_detail
@@ -265,6 +265,7 @@ class DesktopModels(Models):
             in {
                 "stop",
                 *TASK_INTENTS,
+                *TURN_INTENTS,
                 "cancel",
                 "ignore",
                 "left",
