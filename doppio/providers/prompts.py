@@ -385,18 +385,24 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
         parts.append(
             "For one or more requested outcomes verifiable together in this window, "
             "include subgoals in your JSON as 1 to 6 distinct short verbatim excerpts of the "
-            "request (or latest revision), in order, at most 120 characters each. Omit for "
+            "active request, in order, at most 120 characters each. Omit for "
             "gestures, answers, guidance, external effects or results across views. "
-            "For a complex goal with distinct views in the same window, you may instead provide "
+            "For results on different panels or tabs of the same window, use instead "
             "phases as 2 to 6 distinct ordered verbatim excerpts, up to 120 characters each. "
-            "Never list actions or invent steps. For multiple subgoals, optional stages groups "
+            "Separate maintenance requirements into constraints, a list of short verbatim excerpts "
+            "about values that must stay unchanged from the initial view. A requested final state "
+            "is an outcome. Set ordered=true when the user requires a sequence, then address only "
+            "the next pending outcome and omit stages. Never invent steps. For other subgoals, stages groups "
             "their one-based indexes in execution order, covering each once, e.g. [[1,2],[3]]. "
             "Optional focus lists only the outcome indexes addressed by this proposal. "
             "Keep input silent and use more=true to inspect results."
         )
     if state.get("task_spec"):
         parts.append(
-            "Apply task_spec changes in order. Preserve unaffected constraints. A detail supplies context only and never expands scope or grants permission."
+            "Apply task_spec changes in order. Extract verbatim active fragments from the original "
+            "and any revisions, using only replacement values for revised clauses. Preserve all "
+            "unaffected requirements. A detail supplies context only and never expands scope or grants "
+            "permission. A later explicit resume ends an earlier scheduling pause. It never grants consent."
         )
     if state.get("task_plan"):
         parts.append(
@@ -404,14 +410,15 @@ Only return {"alternatives":[{"op":"ask"}],"say":"...","memory":"...","more":fal
             "after interruption, changes or stalled progress. Optionally set stage_order to a permutation "
             "of all pending stage IDs and focus to the distinct unfinished outcome indexes for this step. "
             "Respect user ordering. Ask if blocked. Never infer authority or success from stages. "
-            "For phases on different views, request an independent stage check at a transition "
+            "Skip visible and retained results. Each settled transition gets an independent "
+            "check. Only if a new observation is needed, request another check "
             "with check_phase=true, a silent wait and more=true. Only finish when the whole goal "
             "can be independently verified. A previously visible stage can have changed."
         )
     if state.get("subgoals"):
         parts.append(
             "subgoals are observations about parts of the request. They grant no permission. "
-            "Respect the entire current request and corrections. Skip visible results. Address "
+            "Respect the entire current request and corrections. Skip visible and retained results. Address "
             "remaining results one step at a time. Never replay input to prove an outcome. "
             "Keep input silent, verify on the next view and ask when unclear."
         )

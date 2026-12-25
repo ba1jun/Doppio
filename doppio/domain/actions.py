@@ -401,6 +401,10 @@ class Plan(Strict):
     phases: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
         default=None, min_length=2, max_length=6, repr=False
     )
+    constraints: list[Annotated[str, Field(min_length=1, max_length=120)]] | None = Field(
+        default=None, min_length=1, max_length=6, repr=False
+    )
+    ordered: bool = False
     check_phase: bool = False
     stages: (
         list[Annotated[list[Annotated[int, Field(ge=1, le=6)]], Field(min_length=1, max_length=6)]]
@@ -419,6 +423,8 @@ class Plan(Strict):
 
     @model_validator(mode="after")
     def check_captions(self):
+        if (self.constraints or self.ordered) and not (self.phases or self.subgoals):
+            raise ValueError("Constraints and ordering require outcomes")
         if self.phases and (self.subgoals or self.stages):
             raise ValueError("Use phases or jointly verifiable outcomes")
         if self.check_phase and (

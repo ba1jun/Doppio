@@ -83,6 +83,7 @@ from .workflows.navigation import (
 )
 from .workflows.observation import Observation
 from .workflows.outcomes import TurnGoal
+from .workflows.stages import review_phases
 from .workflows.video import scan
 from .workflows.visual_links import visual_result
 from .workflows.windows import WindowRoute
@@ -615,7 +616,16 @@ async def plan_steps(
         checklist_view = None
         if work.task and work.task.plan and work.task.plan.fragments and frame:
             checklist_view = Observation.capture(work.desktop, frame)
-        if work.task and work.task.checklist and not (goal.surface or selected):
+            if work.task.proposals > work.task.last_reviewed and not selected:
+                if await review_phases(work, work.task) != "remaining":
+                    work.state.clarification = None
+                    return
+        if (
+            work.task
+            and work.task.checklist
+            and not selected
+            and (not goal.surface or (work.task.plan and work.task.plan.needs_history))
+        ):
             if await review_checklist(work, work.task) != "remaining":
                 work.state.clarification = None
                 return
@@ -630,6 +640,7 @@ async def plan_steps(
             and may_propose_subgoals(work, frame)
         ):
             state["allow_subgoals"] = True
+            checklist_view = Observation.capture(work.desktop, frame)
         if work.task:
             if work.task.changes:
                 state["task_spec"] = work.task.spec.context()
@@ -639,7 +650,9 @@ async def plan_steps(
             state["resumed_task"] = resumed_task
             # Reviewers which only consume current_request must see the actual scope too.
             assert work.task
-            state["current_request"] = f"{text}\nPaused goal: {work.task.spec.effective_request}"
+            state["current_request"] = (
+                f"Paused goal: {work.task.spec.effective_request}\nCurrent instruction: {text}"
+            )
         if answered:
             state["pending_question"] = answered
         if selected:
@@ -1553,6 +1566,9 @@ async def plan_steps(
                     # A visible reaction is useful even on a final click. It cannot prove delivery.
                     await work.desktop.settle(frame)
         if not plan.more:
+            if work.task and work.task.plan and work.task.proposals > work.task.last_reviewed:
+                review = review_checklist if work.task.checklist else review_phases
+                await review(work, work.task)
             if work.task and (
                 goal.scope == "gesture" or isinstance(action, Open) and goal.scope is None
             ):

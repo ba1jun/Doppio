@@ -47,6 +47,7 @@ class Milestone:
     outcomes: tuple[int, ...] = ()
     stage: int | None = None
     outcome: Literal["pending", "acknowledged", "unconfirmed", "observed"] = "pending"
+    order_view: int | None = None
 
     def snapshot(self) -> dict:
         return {"step": self.step, "operation": self.operation, "outcome": self.outcome}
@@ -58,23 +59,10 @@ class Checklist:
 
     titles: tuple[str, ...]
     statuses: tuple[str, ...]
+    origins: tuple[int, ...] = ()
     checked: tuple[int, int, int] | None = None
     obsolete: bool = False
     result: Literal["done", "remaining", "unknown"] = "unknown"
-
-    @classmethod
-    def extract(cls, request: str, titles: list[str]) -> "Checklist | None":
-        # Only ordered, disjoint excerpts. Never copy invented steps or screen labels.
-        parts = tuple(title.strip() for title in titles)
-        if not all(parts) or len(set(parts)) != len(parts):
-            return None
-        start = 0
-        for part in parts:
-            pos = request.find(part, start)
-            if pos < 0:
-                return None
-            start = pos + len(part)
-        return cls(parts, ("unchecked",) * len(parts))
 
     def snapshot(self) -> list[dict]:
         return [
@@ -120,6 +108,7 @@ class Task:
     dependencies: tuple[int, ...] = ()
     remaining: str = ""
     last_reviewed: int = 0
+    order_check: tuple[int, int, int] | None = field(default=None, repr=False)
 
     @property
     def spec(self) -> TaskSpec:
@@ -183,12 +172,44 @@ class Task:
             self.plan.review(statuses, self.proposals)
             self.plan.checked = key
 
+    def handoff_prefix(self, frame: Frame) -> tuple[int, ...]:
+        """Only an audited sequence of assistant inputs before a final manual step."""
+        if (
+            not self.handoff
+            or not self.fence
+            or not self.checklist
+            or not self.plan
+            or not self.plan.ordered
+            or self.plan.constraints
+            or self.external
+            or self.needs_review
+            or not self.progress
+            or len(self.progress) != self.proposals
+            or self.proposals + 1 != len(self.checklist.titles)
+        ):
+            return ()
+        for i, m in enumerate(self.progress, 1):
+            if (
+                m.number != i
+                or m.version != self.spec.version
+                or m.outcomes != (i,)
+                or m.outcome != "observed"
+                or m.order_view is None
+                or frame.surface_seq > m.order_view
+            ):
+                return ()
+        return tuple(range(1, self.proposals + 1))
+
     def choose_focus(self, focus: list[int] | None) -> None:
         self.focus = ()
         if self.checklist:
-            pending = [i for i, status in enumerate(self.checklist.statuses, 1) if status != "visible"]
+            pending = [
+                i
+                for i, status in enumerate(self.checklist.statuses, 1)
+                if status not in {"visible", "retained"}
+            ]
         elif self.plan:
-            pending = [i for s in self.plan.stages if not s.visible for i in s.outcomes]
+            pending = [i for s in self.plan.stages if not s.verified for i in s.outcomes]
         else:
             if focus:
                 raise Rejected("No tracked outcomes for this step.")
@@ -196,13 +217,15 @@ class Task:
         if focus:
             if len(set(focus)) != len(focus) or not set(focus) <= set(pending):
                 raise Rejected("Choose distinct unfinished outcomes.")
+            if self.plan and self.plan.ordered and focus != pending[:1]:
+                raise Rejected("Address the next requested result in order.")
             self.focus = tuple(focus)
         elif self.plan:
             self.focus = next(
                 (
                     tuple(i for i in s.outcomes if i in pending)
                     for s in self.plan.stages
-                    if not s.visible
+                    if not s.verified
                 ),
                 (),
             )
@@ -262,6 +285,11 @@ class Task:
                 stage,
             )
         )
+        if self.order_check:
+            step, signature, seq = self.order_check
+            if step == self.steps and signature == self.progress[-1].signature:
+                self.progress[-1].order_view = seq
+            self.order_check = None
         del self.progress[:-12]
 
     def acknowledge(self, ok: bool) -> None:
@@ -287,6 +315,7 @@ class Task:
         self.proof = None
         if self.plan:
             self.plan.checked = None
+        self.order_check = None
         self.handoff |= manual
         self.fence = (epoch, frame.seq, frame.captured_at_ns) if frame else None
 
@@ -314,6 +343,7 @@ class Task:
             return
         self.proof = None
         self.focus = ()
+        self.order_check = None
         self.changes.extend(updates)
         if revision:
             self.obsolete = False
@@ -331,23 +361,46 @@ class Task:
                 self.plan.reflect("requirements updated")
 
     def set_phases(self, titles: list[str]) -> None:
-        excerpts = Checklist.extract(self.revision or self.goal, titles)
-        if self.plan or self.checklist or not excerpts or len(titles) < 2:
-            raise Rejected("Choose distinct stages from the request in order.")
-        self.plan = TaskPlan.build(len(titles), None)
-        self.plan.fragments = excerpts.titles
+        self.install_plan(titles, phases=True)
 
     def set_subgoals(self, titles: list[str], groups: list[list[int]] | None = None) -> None:
-        if self.checklist is not None or self.plan:
+        self.install_plan(titles, groups=groups)
+
+    def install_plan(
+        self,
+        titles: list[str],
+        *,
+        groups: list[list[int]] | None = None,
+        phases: bool = False,
+        constraints: list[str] | None = None,
+        ordered: bool = False,
+        reviewed: TaskSpec | None = None,
+    ) -> None:
+        if self.checklist or self.plan:
             raise Rejected("Review the existing outcomes before changing the task.")
-        checklist = Checklist.extract(self.revision or self.goal, titles)
-        if not checklist:
+        parts = tuple(title.strip() for title in titles)
+        limits = tuple(c.strip() for c in constraints or ())
+        if not parts or not all(parts + limits) or len(set(parts + limits)) != len(parts + limits):
             raise Rejected("The proposed outcomes do not match the request. Please clarify.")
-        if len(titles) > 1:
-            self.plan = TaskPlan.build(len(titles), groups)
-        elif groups:
+        spec = self.spec
+        if reviewed and reviewed != spec:
+            raise Rejected("The task changed during review.")
+        origins = spec.locate(parts, across_revisions=bool(reviewed))
+        spec.locate(limits, across_revisions=bool(reviewed))
+        if len(parts) == 1 and groups == [[1]]:
+            groups = None
+        if (phases or groups) and len(parts) < 2:
             raise Rejected("Stages require multiple requested outcomes.")
-        self.checklist = checklist
+        if len(parts) > 1 or limits or ordered:
+            plan = TaskPlan.build(len(parts), groups)
+            if ordered and any(stage.outcomes != (stage.id,) for stage in plan.stages):
+                raise Rejected("Keep ordered outcomes in separate stages in request order.")
+            plan.ordered, plan.constraints, plan.origins = ordered, limits, origins
+            if phases:
+                plan.fragments = parts
+            self.plan = plan
+        if not phases:
+            self.checklist = Checklist(parts, ("unchecked",) * len(parts), origins)
 
     def requirements(self) -> dict:
         return self.spec.requirements()
@@ -427,7 +480,12 @@ class Task:
                 for stage in self.plan.stages:
                     if self.plan.fragments:
                         title += f"\n{self.plan.fragments[stage.id - 1]}"
-                    title += f"\nStage {stage.id} · outcomes {', '.join(map(str, stage.outcomes))} · {'visible' if stage.visible else 'pending'}"
+                    status = "visible" if stage.visible else "pending"
+                    if stage.retained:
+                        status = "retained"
+                    title += (
+                        f"\nStage {stage.id} · outcomes {', '.join(map(str, stage.outcomes))} · {status}"
+                    )
             for m in self.progress:
                 title += f"\nv{m.version} step {m.step} · M{m.number} {m.operation} {m.outcome}"
                 if m.outcomes:
@@ -694,6 +752,7 @@ class TaskBook:
             and not task.queued
             and not self.blockers(task)
             and task.checklist
+            and not (task.plan and task.plan.needs_history)
             and task.target == surface(frame)
             and (not task.checklist.checked or task.checklist.checked[1] != paint)
             and (not task.fence or task.fence[0] == epoch and task.fence[1] < paint)

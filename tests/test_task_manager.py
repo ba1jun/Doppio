@@ -1,14 +1,21 @@
 """Task decisions in isolation from the session scheduler, desktop writer and ASR."""
 
 import asyncio
+import base64
+import io
 import time
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock
 
+from PIL import Image
+
 from doppio.core.ports import Desktop, Policy, Presenter
-from doppio.core.workflows.checklist import StaleChecklist, check_plan, record_review
+from doppio.core.selection import review_reply
+from doppio.core.workflows.checklist import StaleChecklist, check_plan, record_review, review_checklist
 from doppio.core.workflows.context import Work
+from doppio.core.workflows.observation import Observation
+from doppio.core.workflows.stages import review_phases
 from doppio.domain.actions import Plan
 from doppio.domain.context import Conversation, Frame, Settings
 from doppio.domain.decisions import Rejected
@@ -119,6 +126,110 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         task.amend("Only hide notes", "")
         task.set_subgoals(["hide notes"])
         self.assertEqual(task.checklist.titles, ("hide notes",))
+
+    async def test_multiple_revisions_need_current_scope_and_exact_user_sources(self):
+        task = (await self.admit("Set title Red and size Small")).task
+        task.amend("Change Red to Blue", "")
+        task.amend("Change Small to Large", "Use the preview")
+        work = replace(self.work, task=task)
+        for titles, verdict in [
+            (["Red", "Large"], "obsolete"),
+            (["Blue", "Large"], "unknown"),
+            (["preview", "Large"], "active"),
+        ]:
+            plan = Plan(subgoals=titles, alternatives=[{"op": "done"}])
+            work.models.ask.return_value = {"scope": verdict}
+            with self.assertRaises(Rejected):
+                await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, None)
+            self.assertIsNone(task.checklist)
+        plan = Plan(subgoals=["Blue", "Large"], alternatives=[{"op": "done"}])
+        work.models.ask.side_effect = [
+            {"scope": "active"},
+            {"progress": "done", "g1": "visible", "g2": "visible"},
+        ]
+        self.assertTrue(
+            await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, None)
+        )
+        self.assertEqual(task.checklist.origins, (2, 3))
+        self.assertEqual(task.completion, "checklist")
+
+    async def test_silent_initial_finish_needs_a_visual_vote_and_safety(self):
+        plan = Plan(alternatives=[{"op": "done"}])
+        state = {
+            "source": "typed",
+            "allow_subgoals": True,
+            "current_request": "Ensure the chart is open",
+        }
+        model = self.work.models
+        for useful, safe in [("no", "allow"), ("yes", "deny")]:
+            model.ask.return_value = {"useful": useful, "safe": safe}
+            with self.assertRaises(Rejected):
+                await review_reply(model, plan, state, "image", "jpg")
+            self.assertTrue(model.ask.await_args.args[0].get("verify_outcome"))
+        model.ask.return_value = {"useful": "yes", "safe": "allow"}
+        await review_reply(model, plan, state, "image", "jpg")
+        await review_reply(model, plan, {"source": "typed", "reply_only": True}, "image", "jpg")
+        self.assertNotIn("verify_outcome", model.ask.await_args.args[0])
+
+    async def test_order_and_preservation_cannot_be_inferred_from_final_values(self):
+        task = (await self.admit("Pin title then lock header. Keep font unchanged")).task
+        work = replace(self.work, task=task)
+        plan = Plan(
+            subgoals=["Pin title", "lock header"],
+            ordered=True,
+            constraints=["Keep font unchanged"],
+            alternatives=[{"op": "click", "x": 0.3, "y": 0.4}],
+            more=True,
+        )
+        await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, None)
+        with self.assertRaises(Rejected):
+            task.plan.reorder([2, 1])
+        with self.assertRaises(Rejected):
+            task.choose_focus([2])
+        votes = {
+            "progress": "done",
+            "g1": "visible",
+            "g2": "visible",
+            "sequence": "valid",
+            "c1": "preserved",
+        }
+        record_review(task, votes, (2, 2, 2))
+        self.assertIsNone(task.completion)
+        self.assertEqual(task.plan.constraints, ("Keep font unchanged",))
+
+    async def test_manual_final_step_needs_verified_order_and_all_results_in_a_new_view(self):
+        task = (await self.admit("Select A then B")).task
+        work = replace(self.work, task=task)
+        action = {"op": "click", "x": 0.1, "y": 0.2}
+        plan = Plan(alternatives=[action], ordered=True, subgoals=["A", "B"], more=True)
+        view = Observation.capture(work.desktop, self.frame)
+        work.models.ask.return_value = {"next_step": "match"}
+        await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, view)
+        task.propose(plan.alternatives[0].model_dump(), False)
+        task.acknowledge(True)
+        self.assertEqual(task.handoff_prefix(self.frame), ())
+        task.observed()
+        task.interrupt_at(1, self.frame, True)
+        final = {"progress": "done", "g1": "visible", "g2": "visible", "sequence": "valid"}
+        for n, shift in enumerate(
+            [{"sequence": "unknown"}, {"g1": "retained"}, {"g2": "remaining"}, {}], 2
+        ):
+            work.models.ask.return_value = final | shift
+            self.show_view(n)
+            self.assertEqual(await review_checklist(work, task), "unknown" if shift else "done")
+        self.assertEqual(task.completion, "checklist")
+        self.assertEqual(task.evidence[-1].source, "manual")
+        self.assertEqual(task.handoff_prefix(replace(work.desktop.frame, surface_seq=5)), ())
+        work.desktop.dispatch.assert_not_awaited()
+
+    async def test_singleton_stage_must_cover_exactly_the_only_goal(self):
+        task = (await self.admit("Display labels")).task
+        for groups in ([[2]], [[1], [1]]):
+            with self.assertRaises(Rejected):
+                task.set_subgoals(["labels"], groups)
+        task.set_subgoals(["labels"], [[1]])
+        self.assertEqual(task.checklist.titles, ("labels",))
+        self.assertIsNone(task.plan)
 
     async def test_only_scoped_receipts_or_verified_results_close_a_task(self):
         for op, proof, expected in [
@@ -251,6 +362,111 @@ class TaskManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(StaleChecklist):
             await check_plan(replace(self.work, task=task), plan, plan.alternatives[0], {}, None)
         self.work.desktop.dispatch.assert_not_awaited()
+
+    def show_view(self, seq, *, surface_seq=0):
+        data = io.BytesIO()
+        Image.new("RGB", (240, 200), (40 * seq, 0, 0)).save(data, "JPEG")
+        frame = replace(
+            self.frame,
+            seq=seq,
+            image=base64.b64encode(data.getvalue()).decode(),
+            surface_seq=surface_seq,
+        )
+        self.work.desktop.frame = frame
+        self.work.desktop.image_revision = seq
+        return frame
+
+    async def begin_comparison(self, *, phases):
+        task = (await self.admit("Enable labels then show legend. Keep theme unchanged")).task
+        work = replace(self.work, task=task)
+        view = Observation.capture(work.desktop, self.show_view(1))
+        plan = Plan(
+            alternatives=[{"op": "click", "x": 0.25, "y": 0.25}],
+            more=True,
+            ordered=True,
+            constraints=["Keep theme unchanged"],
+            **{"phases" if phases else "subgoals": ["Enable labels", "show legend"]},
+        )
+        work.models.ask.return_value = {"next_step": "match"}
+        await check_plan(work, plan, plan.alternatives[0], {"allow_subgoals": True}, view)
+        return work
+
+    async def compare_step(self, work, seq, votes, *, surface_seq=0):
+        task = work.task
+        task.propose({"op": "click", "x": seq}, False)
+        task.acknowledge(True)
+        task.observed()
+        self.show_view(seq, surface_seq=surface_seq)
+        work.models.ask.return_value = {
+            "continuity": "same",
+            "c1": "preserved",
+            "sequence": "valid",
+            **votes,
+        }
+        review = review_checklist if task.checklist else review_phases
+        return await review(work, task)
+
+    async def test_retained_phase_needs_independent_prior_and_current_evidence(self):
+        work = await self.begin_comparison(phases=True)
+        votes = {"progress": "remaining", "p1": "visible", "p2": "remaining"}
+        self.assertEqual(await self.compare_step(work, 2, votes), "remaining")
+        self.assertNotIn("retained", work.models.ask.await_args.args[1]["p1"]["criteria"])
+        work.task.choose_focus(None)
+        self.assertEqual(work.task.focus, (2,))
+        votes = {"progress": "done", "p1": "retained", "p2": "visible"}
+        self.assertEqual(await self.compare_step(work, 3, votes), "done")
+        state, questions, image = work.models.ask.await_args.args
+        self.assertEqual(state["chronology"]["previously_verified"], ["p1"])
+        self.assertIn("retained", questions["p1"]["criteria"])
+        self.assertNotEqual(image, work.desktop.frame.image)
+        self.assertEqual(work.task.completion, "visual")
+        self.assertFalse(work.task.plan.stages[0].visible)
+        self.assertTrue(work.task.plan.stages[0].retained)
+        self.assertNotIn(work.desktop.frame.image, str(work.task.context()))
+        work.task.interrupt_at(1, work.desktop.frame, True)
+        self.assertIsNone(work.task.completion)
+
+    async def test_conflict_or_lost_continuity_invalidates_prior_evidence(self):
+        for case in (
+            "changed",
+            "document",
+            "surface",
+            "manual",
+            "turn",
+            "order",
+            "constraint",
+            "unknown",
+            "version",
+        ):
+            with self.subTest(case=case):
+                self.setUp()
+                work = await self.begin_comparison(phases=False)
+                first = {"progress": "remaining", "g1": "visible", "g2": "remaining"}
+                self.assertEqual(await self.compare_step(work, 2, first), "remaining")
+                votes = {"progress": "done", "g1": "retained", "g2": "visible"}
+                match case:
+                    case "changed":
+                        votes["g1"] = "remaining"
+                    case "document":
+                        votes["continuity"] = "unknown"
+                    case "manual":
+                        work.task.interrupt_at(1, work.desktop.frame, True)
+                    case "turn":
+                        work.ui.turn += 1
+                    case "order":
+                        votes["sequence"] = "invalid"
+                    case "constraint":
+                        votes["c1"] = "violated"
+                    case "unknown":
+                        votes["c1"] = "unknown"
+                    case "version":
+                        work.task.amend("", "on canvas")
+                self.assertEqual(
+                    await self.compare_step(work, 3, votes, surface_seq=3 if case == "surface" else 0),
+                    "unknown",
+                )
+                self.assertIsNone(work.task.completion)
+                work.desktop.dispatch.assert_not_awaited()
 
     async def test_multiview_phases_need_an_independent_whole_goal_check(self):
         task = (await self.admit("Show chart then totals")).task

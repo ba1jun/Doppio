@@ -53,26 +53,33 @@ async def review_phases(work: Work, task: Task) -> str:
         )
     state = {
         "task_spec": task.spec.context(),
+        "verify_outcome": True,
         "phases": {f"p{i}": v for i, v in enumerate(plan.fragments, 1)},
     }
-    answers = await work.models.ask(state, prompts, frame.image)
+    version = task.spec.version
+    panel = work.history.prepare(task, work.ui.turn, frame, state, prompts)
+    answers = await work.models.ask(state, prompts, panel or frame.image)
     work.ui.check_current()
     if (
         task.plan is not plan
+        or task.spec.version != version
+        or task.needs_review
         or not binding.current(desktop)
         or desktop.frame.controls_incomplete
         or desktop.modal_active
     ):
         raise Rejected("View changed during stage review. Inspect and resume.")
+    answers = work.history.validate(task, answers, state["phases"], bool(panel))
     statuses = tuple(
-        answers[k] if answers.get(k) in {"visible", "remaining"} else "unknown" for k in state["phases"]
+        answers[k] if answers.get(k) in {"visible", "remaining", "retained"} else "unknown"
+        for k in state["phases"]
     )
     task.record_results(key, statuses)
     result = answers.get("progress")
     if result == "obsolete":
         task.obsolete = True
         plan.verdict = "unknown"
-    elif result == "done" and all(s == "visible" for s in statuses):
+    elif result == "done" and all(s in {"visible", "retained"} for s in statuses):
         plan.verdict = "done"
     elif result == "remaining" and "remaining" in statuses:
         plan.verdict = "remaining"
