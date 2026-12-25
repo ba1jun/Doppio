@@ -1,6 +1,6 @@
 {
   "client": [
-    {"event":"control","epoch":1,"mode":"start","mic":false,"voice":false,"control":true,"continuous":true,"revision":true,"assisted":false,"proactive":false,"pace":"fast","effort":"none","instructions":"","apps":["notes"],"saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check totals","steps":2,"proposals":1}]},
+    {"event":"control","epoch":1,"mode":"start","mic":false,"voice":false,"control":true,"continuous":true,"revision":true,"assisted":false,"proactive":false,"pace":"fast","effort":"none","instructions":"","apps":["notes"],"saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check totals","steps":2,"proposals":1,"constraints":"Read only","remaining":"Check the last row","priority":"high"}]},
     {"event":"control","epoch":2,"mode":"pause"},
     {"event":"control","epoch":3,"mode":"stop"},
     {"event":"frame","epoch":1,"seq":1,"app":"test","window":"A","image":"eA==","captured_at_ns":9007199254740993,"foreground":false,"target":"1111111111111111","windows":[{"key":"1111111111111111","name":"Test","front":false}]},
@@ -25,6 +25,8 @@
     {"event":"timing","epoch":1,"turn":2,"name":"visible_ms","ms":25.5}
   ],
   "invalid_client": [
+    {"event":"control","epoch":1,"mode":"start","saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check","steps":0,"proposals":0,"priority":"urgent"}]},
+    {"event":"control","epoch":1,"mode":"start","saved":[{"key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","goal":"Check","steps":0,"proposals":0,"approval":true}]},
     {"event":"control","epoch":1,"mode":"start","saved":[{"key":"a","goal":"Check","steps":0,"proposals":0}]},
     {"event":"unknown","epoch":1},
     {"event":"confirmation","epoch":1,"turn":1,"id":"r1","phase":"approve"},

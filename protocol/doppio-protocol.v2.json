@@ -2031,6 +2031,12 @@
     "SavedTask": {
       "additionalProperties": false,
       "properties": {
+        "constraints": {
+          "default": "",
+          "maxLength": 160,
+          "title": "Constraints",
+          "type": "string"
+        },
         "goal": {
           "maxLength": 240,
           "minLength": 1,
@@ -2042,11 +2048,27 @@
           "title": "Key",
           "type": "string"
         },
+        "priority": {
+          "default": "normal",
+          "enum": [
+            "high",
+            "normal",
+            "low"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
         "proposals": {
           "maximum": 2147483647,
           "minimum": 0,
           "title": "Proposals",
           "type": "integer"
+        },
+        "remaining": {
+          "default": "",
+          "maxLength": 160,
+          "title": "Remaining",
+          "type": "string"
         },
         "steps": {
           "maximum": 2147483647,

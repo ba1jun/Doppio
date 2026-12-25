@@ -8,6 +8,9 @@ import SwiftUI
     var steps: Int
     var proposals: Int
     var restore: Bool? = nil
+    var constraints: String? = nil
+    var remaining: String? = nil
+    var priority: String? = nil
 
     var key: String { id.uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
   }
@@ -20,11 +23,14 @@ import SwiftUI
   init(defaults: UserDefaults) {
     self.defaults = defaults
     guard defaults.object(forKey: key) != nil else { return }
-    guard let data = defaults.data(forKey: key), data.count <= 32768,
+    guard let data = defaults.data(forKey: key), data.count <= 65536,
       let notes = try? PropertyListDecoder().decode([Note].self, from: data),
       notes.count <= 16, Set(notes.map(\.id)).count == notes.count,
       notes.allSatisfy({
         (1...240).contains($0.text.unicodeScalars.count)
+          && ($0.constraints ?? "").unicodeScalars.count <= 160
+          && ($0.remaining ?? "").unicodeScalars.count <= 160
+          && ["high", "normal", "low"].contains($0.priority ?? "normal")
           && (0...Int(Int32.max)).contains($0.steps) && (0...Int(Int32.max)).contains($0.proposals)
       })
     else {
@@ -38,6 +44,8 @@ import SwiftUI
     items.compactMap { note -> Message? in
       guard note.restore == true else { return nil }
       return [
+        "constraints": note.constraints ?? "", "remaining": note.remaining ?? "",
+        "priority": note.priority ?? "normal",
         "key": note.key, "goal": note.text, "steps": note.steps, "proposals": note.proposals,
       ]
     }
@@ -68,12 +76,20 @@ import SwiftUI
     if changed { _ = store(next) }
   }
 
-  func save(_ text: String, for task: TaskRow) -> Bool {
+  func save(
+    _ text: String, for task: TaskRow, constraints: String = "", remaining: String = "",
+    priority: String = "normal"
+  ) -> Bool {
     let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard readable, items.count < 16, (1...240).contains(note.unicodeScalars.count) else {
+    guard readable, items.count < 16, (1...240).contains(note.unicodeScalars.count),
+      constraints.unicodeScalars.count <= 160, remaining.unicodeScalars.count <= 160,
+      ["high", "normal", "low"].contains(priority)
+    else {
       return false
     }
-    let entry = Note(id: UUID(), text: note, steps: task.steps, proposals: task.proposals)
+    let entry = Note(
+      id: UUID(), text: note, steps: task.steps, proposals: task.proposals,
+      constraints: constraints, remaining: remaining, priority: priority)
     return store([entry] + items)
   }
 
@@ -83,7 +99,7 @@ import SwiftUI
   }
 
   private func store(_ notes: [Note]) -> Bool {
-    guard let data = try? PropertyListEncoder().encode(notes), data.count <= 32768 else {
+    guard let data = try? PropertyListEncoder().encode(notes), data.count <= 65536 else {
       return false
     }
     if notes.isEmpty {
@@ -101,6 +117,9 @@ struct TaskPanel: View {
   @ObservedObject var notes: TaskNotes
   @State private var editing: Int?
   @State private var text = ""
+  @State private var constraints = ""
+  @State private var remaining = ""
+  @State private var priority = "normal"
 
   var body: some View {
     ScrollView {
@@ -130,6 +149,9 @@ struct TaskPanel: View {
         ForEach(notes.items) { note in
           VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: note.text).textSelection(.enabled)
+            if let value = note.constraints, !value.isEmpty { Text(verbatim: value) }
+            if let value = note.remaining, !value.isEmpty { Text(verbatim: value) }
+            Text("Priority · \(note.priority ?? "normal")").font(.caption)
             Toggle(
               "Restore on next start",
               isOn: Binding(
@@ -191,12 +213,22 @@ struct TaskPanel: View {
         Spacer()
         Button("Add note") {
           editing = row.id
+          constraints = ""
+          remaining = ""
+          priority = "normal"
           text = ""
         }.disabled(!notes.readable || notes.items.count >= 16 || editing != nil)
       }
       if editing == row.id {
         TextField("Local note · no secrets", text: $text, axis: .vertical)
           .lineLimit(1...4).textFieldStyle(.roundedBorder)
+        TextField("Constraints · up to 160 characters", text: $constraints)
+        TextField("Remaining work · up to 160 characters", text: $remaining)
+        Picker("Priority", selection: $priority) {
+          Text("High").tag("high")
+          Text("Normal").tag("normal")
+          Text("Low").tag("low")
+        }
         HStack {
           Text("\(text.unicodeScalars.count)/240").font(.caption)
           Spacer()
@@ -205,13 +237,16 @@ struct TaskPanel: View {
             text = ""
           }
           Button("Save") {
-            if notes.save(text, for: row) {
+            if notes.save(
+              text, for: row, constraints: constraints, remaining: remaining, priority: priority)
+            {
               editing = nil
               text = ""
             }
           }.disabled(
             text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              || text.unicodeScalars.count > 240)
+              || text.unicodeScalars.count > 240 || constraints.unicodeScalars.count > 160
+              || remaining.unicodeScalars.count > 160)
         }
       }
     }

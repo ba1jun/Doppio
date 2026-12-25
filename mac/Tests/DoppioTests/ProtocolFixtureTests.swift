@@ -40,7 +40,8 @@ final class ProtocolFixtureTests: XCTestCase {
         pace: "normal", effort: "default", instructions: "", apps: ["notes"],
         saved: [[
           "key": String(repeating: "a", count: 32), "goal": "Check totals", "steps": 2,
-          "proposals": 1,
+          "proposals": 1, "constraints": "Read only", "remaining": "Check the last row",
+          "priority": "high",
         ]]),
       ClientMessage.end(epoch: 2, stop: false),
       ClientMessage.end(epoch: 3, stop: true),
@@ -224,7 +225,12 @@ final class ProtocolFixtureTests: XCTestCase {
     XCTAssertTrue(notes.items.isEmpty)
     XCTAssertFalse(notes.save("  ", for: row))
     XCTAssertFalse(notes.save(String(repeating: "x", count: 241), for: row))
-    XCTAssertTrue(notes.save("Check the current version", for: row))
+    XCTAssertFalse(notes.save("Draft", for: row, remaining: String(repeating: "x", count: 161)))
+    XCTAssertFalse(notes.save("Draft", for: row, priority: "unknown"))
+    XCTAssertTrue(
+      notes.save(
+        "Check the current version", for: row, constraints: "Read only", remaining: "Last row",
+        priority: "high"))
     let restored = TaskNotes(defaults: defaults)
     let note = try XCTUnwrap(restored.items.first)
     XCTAssertEqual(note.text, "Check the current version")
@@ -236,6 +242,9 @@ final class ProtocolFixtureTests: XCTestCase {
     restored.restore(note.id, enabled: true)
     let reloaded = TaskNotes(defaults: defaults)
     XCTAssertEqual(reloaded.saved.first?["goal"] as? String, note.text)
+    XCTAssertEqual(reloaded.saved.first?["constraints"] as? String, "Read only")
+    XCTAssertEqual(reloaded.saved.first?["remaining"] as? String, "Last row")
+    XCTAssertEqual(reloaded.saved.first?["priority"] as? String, "high")
     var done = try XCTUnwrap(snapshot["items"] as? [Message])
     done[0]["bookmark"] = note.key
     done[0]["status"] = "finished"
