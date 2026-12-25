@@ -6,6 +6,7 @@ Keep benchmarks outside the desktop agent. Use a disposable environment for inte
 
 | Command | Measurement |
 |---|---|
+| `.venv/bin/python -m benchmark.task_management` | Offline admission, resume, verification and queue checks. Reports passed and total counts per category with scripted decisions. No live model or host accuracy measurement. |
 | `.venv/bin/python -m benchmark.decision_replay` | [Offline controller replay](../docs/performance.md#paired-controller-replay) with synthetic frames, decisions and receipts |
 | `make doctor` | Offline parsing and required credentials |
 | `make probe` | Provider connectivity and, for batch recognition, detector startup |
