@@ -19,6 +19,7 @@
 | Guide | Contents |
 |---|---|
 | [System architecture](architecture.md) · [Python backend](backend.md) | Process ownership, model routing, cancellation and extension points |
+| [Windows host proposal (中文)](windows-host.md) | Technology choices, offline integration and Windows validation plan |
 | [Interaction protocol](protocol.md) · [Wire fixtures](../protocol/README.md) | Message schemas, epochs, freshness, receipts and compatibility tests |
 | [Distribution](deployment.md) | Development builds, standalone archives, pins, signing and rollback |
 | [Release checks](acceptance.md) | Offline checks and supervised verification before release |
