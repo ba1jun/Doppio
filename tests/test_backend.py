@@ -427,6 +427,108 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 2)
         self.assertEqual(self.policy.reason.await_args.args[0]["source"], "proactive")
 
+    async def test_resume_selects_a_literal_from_the_original_request(self):
+        item = self.session.tasks.begin("Make Heading bold", self.session.frame)
+        self.policy.reason.return_value = plan(
+            "select_text", text="Heading", then={"op": "style_text", "style": "bold", "enabled": True}
+        )
+        self.send("say", text=f"/resume {item.id}")
+        await self.settle()
+        (proposal,) = self.output("action")
+        self.assertEqual(proposal["action"]["text"], "Heading")
+        self.assertEqual(proposal["action"]["then"]["style"], "bold")
+        self.assertTrue(item.resumed)
+
+    async def test_resume_only_accepts_the_latest_revision_for_exact_text(self):
+        self.session.task_updates = True
+        item = self.session.tasks.begin("Underline Heading", self.session.frame)
+        self.send("takeover", serial=1)
+        self.send("say", text="/revise Underline Summary")
+        await self.settle()
+        self.assertTrue(item.handoff)
+        self.assertFalse(self.output("action"))
+        self.assertEqual([r["revised"] for r in self.output("tasks") if "revised" in r], [item.id])
+        self.send("frame", app="a", window="scope", seq=2, image="updated")
+        self.policy.ask.return_value = {"progress": "remaining"}
+        self.policy.reason.return_value = plan("select_text", text="Summary")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual([a["action"]["text"] for a in self.output("action")], ["Summary"])
+
+    async def test_resume_rejects_old_supplemental_screen_and_generated_literals(self):
+        for literal in ("Heading", "Footnote", "first", "Resume", "Paused goal"):
+            with self.subTest(literal=literal):
+                item = self.session.tasks.begin("Underline Heading", self.session.frame)
+                item.amend("Underline Summary", "Footnote")
+                self.policy.reason.return_value = plan("select_text", text=literal)
+                self.send("say", text=f"/resume {item.id}")
+                await self.settle()
+                self.assertFalse(self.output("action"))
+                self.assertIn("Exact text requires", self.output("error")[-1]["message"])
+
+    def interrupt_observed_edit(self):
+        self.send("frame", app="a", window="scope", seq=2, image="filled", captured_at_ns=100)
+        item = self.session.tasks.begin("Fill the form", self.session.frame)
+        item.propose({"op": "fill"}, False)
+        item.acknowledge(True)
+        item.observed()
+        self.session.tasks.interrupt(
+            self.session.state, self.session.epoch, self.session.frame, manual=False
+        )
+        return item
+
+    async def test_live_heartbeat_allows_read_only_resume_after_an_observed_edit(self):
+        item = self.interrupt_observed_edit()
+        self.send("frame", app="a", window="scope", seq=3, image="", captured_at_ns=120)
+        self.policy.ask.return_value = {"progress": "done"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertEqual(item.status, "finished")
+        self.assertEqual(self.policy.ask.await_args.args[2], "filled")
+        self.policy.reason.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_auto_return_can_review_a_heartbeat_but_cannot_replay_an_edit(self):
+        item = self.interrupt_observed_edit()
+        self.session.tasks.automatic = True
+        self.policy.reason.return_value = plan()
+        self.policy.ask.return_value = {"progress": "unknown"}
+        self.send("say", text="/new Read the title")
+        await self.settle()
+        self.send("frame", app="a", window="scope", seq=3, image="")
+        await self.settle()
+        self.policy.ask.assert_awaited_once()
+        self.assertEqual(self.policy.ask.await_args.args[2], "filled")
+        self.assertEqual(item.status, "paused")
+        self.policy.reason.assert_awaited_once()
+        self.assertFalse(self.output("action"))
+
+    async def test_live_heartbeat_cannot_confirm_an_unobserved_edit(self):
+        item = self.session.tasks.begin("Fill the form", self.session.frame)
+        item.propose({"op": "fill"}, False)
+        item.acknowledge(True)
+        self.session.tasks.interrupt(
+            self.session.state, self.session.epoch, self.session.frame, manual=False
+        )
+        self.send("frame", app="a", window="scope", seq=2, image="")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(item.needs_review)
+        self.assertIn("needs review", self.output("reply")[-1]["text"])
+        self.policy.ask.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
+    async def test_live_heartbeat_cannot_bypass_manual_takeover(self):
+        item = self.interrupt_observed_edit()
+        self.send("takeover", serial=1)
+        self.send("frame", app="a", window="scope", seq=3, image="", captured_at_ns=120)
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.assertTrue(item.handoff)
+        self.assertIn("fresh view", self.output("reply")[-1]["text"])
+        self.policy.ask.assert_not_awaited()
+        self.assertFalse(self.output("action"))
+
     async def test_resume_supplement_uses_original_goal_and_latest_view(self):
         started = asyncio.Event()
 

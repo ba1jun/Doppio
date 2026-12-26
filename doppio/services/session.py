@@ -161,11 +161,12 @@ class SessionController:
             self.tasks.current.observed()
             self._publish_tasks()
 
-    def _publish_tasks(self) -> None:
+    def _publish_tasks(self, *, revised: int | None = None) -> None:
         if self.task_updates and self.active:
             self.emit(
                 "tasks",
                 automatic=self.tasks.automatic,
+                **({"revised": revised} if revised is not None else {}),
                 items=[t.snapshot() for t in reversed(self.tasks.records.values())],
             )
 
@@ -736,6 +737,9 @@ class SessionController:
                 if not item.target or surface(self.frame) != item.target:
                     raise Rejected("Return to the original foreground window before updating this task.")
                 item.amend(revision, supplement or answer)
+                if revision and not item.bookmark:
+                    # Bind this turn's committed request even if review must wait for handback.
+                    self._publish_tasks(revised=item.id)
                 if item.handoff:
                     self.reply(
                         f"Updated #{item.id}. You have control. Use /resume {item.id} when ready.",

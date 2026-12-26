@@ -188,6 +188,10 @@ class Task:
         if not self.fence or epoch != self.fence[0]:
             return True
         _, seq, captured = self.fence
+        # A heartbeat proves the shared view is live for read-only review.
+        # After physical takeover only a new capture can show the user's edits.
+        if not self.handoff:
+            return frame.seq > seq
         return image_seq > seq and (
             captured is None or frame.captured_at_ns is not None and frame.captured_at_ns > captured
         )

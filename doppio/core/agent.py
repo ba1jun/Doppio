@@ -520,6 +520,9 @@ async def plan_steps(
     selected: SelectText | None = None
     selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
+    # The planner also sees generated labels, prior goals and supplemental facts.
+    # Only the effective user instruction can supply an exact selection.
+    literal_request = (resumed_task["revision"] or resumed_task["goal"]) if resumed_task else text
 
     async def recover(before: Frame | None, reason: str = "") -> bool:
         nonlocal initial, table, observed_input
@@ -1177,7 +1180,7 @@ async def plan_steps(
             if not frame or not frame.same_surface(work.desktop.frame):
                 raise MissingTarget("The editor changed before review completed.")
             if isinstance(action, SelectText):
-                if action.text not in text or (action.then and step + 1 >= work.max_steps):
+                if action.text not in literal_request or (action.then and step + 1 >= work.max_steps):
                     raise MissingTarget("Exact text requires a verifiable request.")
                 plan.more = action.then is not None
             elif not selected or selected.then != action or not selected_view:
