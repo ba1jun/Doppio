@@ -9,11 +9,12 @@ from dataclasses import replace
 from ..core.candidates import workspace_controls
 from ..core.ports import Emit, Metric
 from ..domain.actions import APPROVAL_OPS, Approval
-from ..domain.context import DispatchTiming, Frame
+from ..domain.context import ControlBinding, DispatchTiming, Frame
 from ..domain.decisions import (
     BoardNotPosted,
     ButtonNotPosted,
     FieldNotPosted,
+    InputRefused,
     MissingTarget,
     Rejected,
     UnconfirmedInsertion,
@@ -24,6 +25,17 @@ from ..domain.events import Controls, Observation, Receipt, WindowEntry
 from ..metrics import NAMES
 
 _TYPING_SETTLE_SECONDS = 0.8
+_REFUSALS = {
+    "repaint": "The target area is still changing.",
+    "held": "Release the mouse button or modifier keys to continue.",
+    "obscured": "The intended control is covered.",
+    "foreground": "The task window needs to be in front.",
+    "background": "The button is unavailable in the background.",
+    "target": "The requested control or window changed.",
+    "permission": "Desktop control or its permissions changed.",
+    "expired": "The observation expired before input.",
+    "interrupted": "Input was interrupted.",
+}
 _REVIEW_FAILURES = {
     "Review expired": ("review_expired", "That confirmation expired."),
     "Review authority changed": ("review_revoked", "Desktop control stopped before the action."),
@@ -78,7 +90,7 @@ _RECEIPT_ERRORS = {
     "Editor focus changed before the shortcut": "I couldn't verify the active editor. No shortcut was sent.",
     "Stale target or permission lost": "The window or its permissions changed. Check the active app.",
     "Window changed": "The active window changed before input.",
-    "View changed before dispatch": "The view changed before input. No input was dispatched.",
+    "View changed before dispatch": "The view changed during input. Check the target before continuing.",
     "View changed": "The selected control changed before input.",
     "Target changed or expired": "The target changed or the question expired.",
     "Declined or expired": "The action was declined or the question expired.",
@@ -220,6 +232,17 @@ class NativeDesktop:
         prior = self.frame
         if prior and msg.seq <= prior.seq:
             return
+        transition = None
+        if msg.rebound_from:
+            if (
+                not prior
+                or msg.rebound_from != prior.target
+                or msg.app != prior.app
+                or sum(w.key == msg.target and w.front == msg.foreground for w in msg.windows) != 1
+                or sum(w.front for w in msg.windows) != 1
+            ):
+                raise ValueError("Task transition does not match the previous window")
+            transition = (msg.binding_turn, msg.rebound_from, prior.surface_seq)
         same = prior is not None and (
             prior.window,
             prior.app,
@@ -277,6 +300,9 @@ class NativeDesktop:
             msg.desktop_unavailable,
             self._surface_seq,
             controls_incomplete=bool(same and prior.controls_incomplete),
+            incomplete_seq=prior.incomplete_seq if same else -1,
+            bindings=prior.bindings if same and not msg.image else (),
+            transition=prior.transition if same else transition,
         )
         self.changed.set()
 
@@ -305,6 +331,10 @@ class NativeDesktop:
             async with asyncio.timeout(4):
                 receipt, _ = await future
                 self.ensure_current()
+                if receipt.result == "User active":
+                    raise Rejected(
+                        "Finish using the other app, then ask me to bring the task window forward."
+                    )
                 if receipt.result != "ok":
                     raise MissingTarget("Cannot access that window. Please check the target.")
                 while True:
@@ -350,15 +380,14 @@ class NativeDesktop:
             self._invalidate_inventory()
             self._clear_controls()
             self._labels_seq = msg.seq
-            self.frame = replace(frame, controls_incomplete=True)
+            self.frame = replace(frame, controls_incomplete=True, incomplete_seq=msg.seq, bindings=())
             self._controls_changed.set()
+            self.changed.set()
             self.metric("scan_incomplete", 1)
             return
         else:
-            if frame.controls_incomplete:
-                if msg.seq == self._labels_seq:
-                    return
-                self.frame = replace(frame, controls_incomplete=False)
+            if frame.controls_incomplete and msg.seq == self._labels_seq:
+                return
             self._labels_seq = msg.seq
         modal = any(item.modal for item in msg.items)
         self.modal_active = modal
@@ -372,6 +401,15 @@ class NativeDesktop:
         )
         self.service = msg.service if frame.app == "com.google.Chrome" else None
         self.editor = bool(self.service and self.service != "other" and msg.editor)
+        self.frame = replace(
+            frame,
+            controls_incomplete=False,
+            bindings=tuple(
+                ControlBinding(c["id"], c["role"], c["label"], self.service, self.editor)
+                for c in self.controls
+                if msg.seq is not None and not modal
+            ),
+        )
         inventory = (
             self.service,
             self.editor,
@@ -391,6 +429,7 @@ class NativeDesktop:
         )
         self._route_ready.set()
         self._controls_changed.set()
+        self.changed.set()
         # A repaint can confirm the editor route without yielding any
         # field IDs. Let a pending edit wait for the next complete scan.
         if self.editor and not self.controls:
@@ -615,22 +654,61 @@ class NativeDesktop:
     def awaiting_evidence(self) -> bool:
         return bool(self.pending) or self._settling
 
-    async def _reviewed_frame(self, reviewed: Frame, current: Frame, *, typing: bool) -> Frame:
-        """A blinking caret can briefly hide the exact reviewed image. Never relax equality."""
+    @staticmethod
+    def _same_control(action: dict, reviewed: Frame, current: Frame) -> bool:
+        if action["op"] == "fill" and len(action.get("fields", ())) == 1:
+            key, roles = action["fields"][0]["id"], {"AXEmptyField"}
+        elif action["op"] == "press":
+            key, roles = action.get("id"), {"AXButton", "AXLink", "AXSearchResult"}
+        elif action["op"] == "insert":
+            key, roles = action.get("id"), {"AXInsertField"}
+        else:
+            return False
+        original = [item for item in reviewed.bindings if item.id == key]
+        latest = [item for item in current.bindings if item.id == key]
+        return (
+            len(original) == 1
+            and latest == original
+            and original[0].role in roles
+            and all(
+                sum(
+                    b.role == original[0].role and b.label.casefold() == original[0].label.casefold()
+                    for b in view.bindings
+                )
+                == 1
+                for view in (reviewed, current)
+            )
+        )
+
+    async def _reviewed_frame(
+        self, reviewed: Frame, current: Frame, *, typing: bool, scoped: dict | None
+    ) -> Frame:
+        """Unscoped effects still require the exact reviewed image."""
         kind = "typing" if typing else "input"
         start = time.monotonic()
         deadline = min(start + _TYPING_SETTLE_SECONDS, reviewed.received + 12)
         try:
             async with asyncio.timeout(max(0, deadline - start)):
                 while not reviewed.same_view(current):
-                    current = await self.next_frame(current.seq, reviewed.window)
+                    if scoped and self._same_control(scoped, reviewed, current):
+                        return current
+                    self.changed.clear()
+                    await self.changed.wait()
                     self.ensure_current()
+                    current = self.frame
+                    if (
+                        self.permitted()
+                        and current
+                        and current.transition
+                        and not reviewed.same_surface(current)
+                    ):
+                        raise InputRefused("foreground", _REFUSALS["foreground"])
                     if not self.permitted() or not reviewed.same_surface(current):
                         raise Rejected("Input target changed. No input was dispatched.")
         except TimeoutError:
             self.metric(kind + "_view_changed", 1)
             message = "No text was dispatched." if typing else "No input was dispatched."
-            raise ViewNotPosted("The editing view changed. " + message) from None
+            raise InputRefused("repaint", "The editing view changed. " + message) from None
         finally:
             self.metric(kind + "_view_wait_ms", (time.monotonic() - start) * 1000)
         return current
@@ -686,16 +764,27 @@ class NativeDesktop:
             }
         )
         if bind_view and frame.image != current.image:
-            current = await self._reviewed_frame(frame, current, typing=action["op"] == "type")
+            current = await self._reviewed_frame(
+                frame,
+                current,
+                typing=action["op"] == "type",
+                scoped=action if routine and not approval else None,
+            )
             # Speech may have started during the repaint wait.
             if self.before_input:
+                # A new scan can retire the target without changing any pixels.
+                invalidated = self.invalidated
                 await self.before_input()
                 self.ensure_current()
-                if not self.permitted() or not current.same_view(self.frame):
+                if invalidated.is_set() or not self.permitted() or not current.same_view(self.frame):
                     raise Rejected("Input target changed. No input was dispatched.")
         if (bind_view or action["op"] == "type") and self._surface_seq > frame.seq:
             raise Rejected("Input target changed. No input was dispatched.")
-        if current.controls_incomplete and action["op"] in {"press", "fill", "insert"}:
+        if action["op"] in {"press", "fill", "insert"} and (
+            frame.controls_incomplete
+            or current.controls_incomplete
+            or frame.incomplete_seq != current.incomplete_seq
+        ):
             raise Rejected("Control discovery is incomplete. Wait for a fresh scan.")
         if self.awaiting_evidence:
             raise Rejected("Another proposal is outstanding")
@@ -705,8 +794,11 @@ class NativeDesktop:
         sent = time.monotonic()
         if sent - frame.received > 12:
             raise Rejected("Observation expired. Please retry.")
-        if bind_view:
+        if bind_view and frame.image != current.image:
+            self.metric("input_revalidated", 1)
+        if bind_view and not (action["op"] == "insert" and frame.image != current.image):
             # Keep the original 12s deadline even if a later frame is a byte-for-byte match.
+            # A repainted insertion uses the original Mac snapshot for its local caret proof.
             frame = current
         self._attempt += 1
         self.metric("dispatch_attempt", self._attempt)
@@ -743,6 +835,23 @@ class NativeDesktop:
         self.ensure_current()
         self.metric("dispatch_ms", (time.monotonic() - sent) * 1000)
         if receipt.result != "ok":
+            if receipt.reason:
+                self.metric("input_" + receipt.reason, 1)
+                self.metric("delivery_" + receipt.delivery, 1)
+                if (
+                    receipt.completed_fields
+                    and action["op"] == "fill"
+                    and receipt.completed_fields < len(action["fields"])
+                ):
+                    raise Rejected(
+                        f"Verified {receipt.completed_fields} of {len(action['fields'])} fields. "
+                        "Check the remaining fields before continuing."
+                    )
+                if receipt.delivery != "none":
+                    raise UnverifiedReaction(
+                        "Input may have started. Check for partial changes before continuing."
+                    )
+                raise InputRefused(receipt.reason, _REFUSALS[receipt.reason])
             if failure := _REVIEW_FAILURES.get(receipt.result) or _TEXT_FAILURES.get(receipt.result):
                 signal, message = failure
                 self.metric(signal, 1)
@@ -788,21 +897,19 @@ class NativeDesktop:
             named = action["op"] == "insert" or (
                 action["op"] == "fill" and len(action.get("fields", ())) == 1
             )
-            # Only these two explicit preflight failures prove that no text
-            # could have landed. An absent timestamp alone proves nothing.
+            # Older hosts have a dedicated pre-focus lookup failure. Their generic
+            # view-change error could follow a focus click and cannot be replayed.
             if (
                 named
                 and routine
                 and current.app == "com.google.Chrome"
                 and current.foreground
                 and receipt.posted_at_ns is None
-                and receipt.result in {"Field changed or unavailable", "View changed before dispatch"}
+                and receipt.result == "Field changed or unavailable"
             ):
                 self.metric("receipt_stale", 1)
-                if receipt.result == "Field changed or unavailable":
-                    self.metric("field_unavailable", 1)
-                    raise FieldNotPosted(_RECEIPT_ERRORS[receipt.result])
-                raise ViewNotPosted(_RECEIPT_ERRORS[receipt.result])
+                self.metric("field_unavailable", 1)
+                raise FieldNotPosted(_RECEIPT_ERRORS[receipt.result])
             if (
                 action["op"] == "move"
                 and receipt.result == "Expired permission or changed board"
