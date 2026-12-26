@@ -27,7 +27,7 @@ async def review_checklist(work: Work, task: Task) -> str:
         or task.target != surface(frame)
         or frame.controls_incomplete
         or desktop.modal_active
-        or task.needs_review
+        or task.verification_blocked
     ):
         checklist.invalidate()
         return "unknown"
@@ -60,7 +60,7 @@ async def review_checklist(work: Work, task: Task) -> str:
     if (
         task.checklist is not checklist
         or task.spec.version != version
-        or task.needs_review
+        or task.verification_blocked
         or not binding.current(desktop)
         or desktop.frame.controls_incomplete
         or desktop.modal_active

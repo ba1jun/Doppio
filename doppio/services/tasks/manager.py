@@ -38,12 +38,10 @@ class TaskManager:
             ],
         }
 
-    def check_action(self, action: dict, frame: Frame | None) -> bool:
+    def check_action(self, action: dict, frame: Frame | None) -> None:
         item = self.book.current
-        if not item or not item.resumed:
-            return False
-        item.check_new_action(action, frame)
-        return True
+        if item and item.resumed:
+            item.check_new_action(action, frame)
 
     def record_proposal(self, token: str, action: dict, protected: bool) -> None:
         if item := self.book.current:

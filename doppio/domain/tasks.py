@@ -94,6 +94,7 @@ class Task:
     fence: tuple[int, int, int | None] | None = None
     progress: list[Milestone] = field(default_factory=list)
     blocked: bool = False
+    resume_blocked: bool = False
     resumed: bool = False
     guidance_only: bool = False
     checklist: Checklist | None = None
@@ -121,11 +122,15 @@ class Task:
         if self.plan and self.plan.fragments:
             return (
                 "visual"
-                if self.plan.checked and self.plan.verdict == "done" and not self.needs_review
+                if self.plan.checked and self.plan.verdict == "done" and not self.verification_blocked
                 else None
             )
         if self.checklist:
-            if self.checklist.result == "done" and self.checklist.checked and not self.needs_review:
+            if (
+                self.checklist.result == "done"
+                and self.checklist.checked
+                and not self.verification_blocked
+            ):
                 return "checklist"
             return None
         if self.proof == "gesture":
@@ -256,7 +261,12 @@ class Task:
         # Never let an older, unresolved effect disappear when the journal rolls over.
         if self.progress and self.progress[-1].outcome != "observed":
             self.blocked = True
+        # Observed gestures can be checked visually without authorizing a restart.
+        self.resume_blocked |= op in {"key", "canvas_text", "drag"}
         self.blocked |= protected or op not in {
+            "key",
+            "canvas_text",
+            "drag",
             "press",
             "click",
             "scroll",
@@ -302,6 +312,10 @@ class Task:
 
     @property
     def needs_review(self) -> bool:
+        return self.resume_blocked or self.verification_blocked
+
+    @property
+    def verification_blocked(self) -> bool:
         return (
             self.blocked
             or self.obsolete

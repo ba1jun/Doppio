@@ -70,7 +70,7 @@ class ReviewHistory:
             not self.frames
             or self.binding != self.identity(task, turn)
             or task.handoff
-            or task.needs_review
+            or task.verification_blocked
             or not frame.continues(self.frames[-1])
             or task.proposals != self.proposals + 1
             or not task.progress

@@ -11,6 +11,15 @@ from .captions import CaptionMark, CaptionSurface
 from .events import Control
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ControlBinding:
+    id: str
+    role: str
+    label: str
+    service: str | None
+    editor: bool
+
+
 @dataclass(frozen=True, slots=True)
 class Frame:
     seq: int
@@ -28,6 +37,24 @@ class Frame:
     surface_seq: int = 0
     # A failed AX walk cannot prove that a dialog or a second match is absent.
     controls_incomplete: bool = False
+    # A later successful scan cannot revive a review from before an incomplete walk.
+    incomplete_seq: int = -1
+    # The AX scan is local evidence. Never include it in frame logs or model state.
+    bindings: tuple[ControlBinding, ...] = field(default=(), repr=False, compare=False)
+    # Native window transition, bound to one preceding capture and committed turn.
+    transition: tuple[int, str, int] | None = None
+
+    def rebound(self, prior: "Frame", turn: int) -> bool:
+        if not (
+            self.target
+            and prior.target
+            and self.image
+            and self.app == prior.app
+            and self.surface_seq > prior.seq
+            and not self.desktop
+        ):
+            return False
+        return self.transition == (turn, prior.target, prior.surface_seq)
 
     def continues(self, earlier: "Frame") -> bool:
         """A later view of the same uninterrupted surface, never a delayed capture."""

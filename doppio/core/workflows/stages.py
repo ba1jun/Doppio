@@ -16,7 +16,7 @@ async def review_phases(work: Work, task: Task) -> str:
         not work.visual_decisions
         or not task.target
         or task.target != surface(frame)
-        or task.needs_review
+        or task.verification_blocked
         or frame.controls_incomplete
         or desktop.modal_active
     ):
@@ -63,7 +63,7 @@ async def review_phases(work: Work, task: Task) -> str:
     if (
         task.plan is not plan
         or task.spec.version != version
-        or task.needs_review
+        or task.verification_blocked
         or not binding.current(desktop)
         or desktop.frame.controls_incomplete
         or desktop.modal_active

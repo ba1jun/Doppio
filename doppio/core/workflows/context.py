@@ -21,3 +21,4 @@ class Work:
     submitted_at: float | None = None
     task: Task | None = None
     history: ReviewHistory = field(default_factory=ReviewHistory, repr=False, compare=False)
+    visibility: str = ""
