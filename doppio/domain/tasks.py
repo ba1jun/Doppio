@@ -36,6 +36,7 @@ class Milestone:
     step: int
     operation: str
     signature: int = field(repr=False)
+    protected: bool = False
     outcome: Literal["pending", "acknowledged", "unconfirmed", "observed"] = "pending"
 
     def snapshot(self) -> dict:
@@ -86,7 +87,8 @@ class Task:
     question: Clarification | None = None
     steps: int = 0
     proposals: int = 0
-    receipt: ReceiptState = "none"
+    pending: Milestone | None = None
+    held_answer: str = ""
     revision: str = ""
     incomplete: bool = False
     parent: int | None = None
@@ -117,13 +119,33 @@ class Task:
     def propose(self, action: dict, protected: bool) -> None:
         if self.checklist:
             self.checklist.invalidate()
-        op = action["op"]
+        if self.pending:
+            raise Rejected("Another proposal is outstanding.")
+        self.proposals += 1
+        self.pending = Milestone(self.steps, action["op"], self.signature(action), protected)
+
+    @property
+    def receipt(self) -> ReceiptState:
+        if self.pending:
+            return "pending"
+        if not self.progress:
+            return "none"
+        return "unconfirmed" if self.progress[-1].outcome == "unconfirmed" else "acknowledged"
+
+    def acknowledge(self, ok: bool, *, not_delivered: bool = False) -> None:
+        # A refused preflight counts as a proposal, never as a possible effect.
+        # Commit to the replay journal only once the first live receipt is known.
+        pending, self.pending = self.pending, None
+        if pending is None or (not_delivered and not ok):
+            return
+        pending.outcome = "acknowledged" if ok else "unconfirmed"
+        op = pending.operation
         # Never let an older, unresolved effect disappear when the journal rolls over.
         if self.progress and self.progress[-1].outcome != "observed":
             self.blocked = True
         # Observed gestures can be checked visually without authorizing a restart.
         self.resume_blocked |= op in {"key", "canvas_text", "drag"}
-        self.blocked |= protected or op not in {
+        self.blocked |= pending.protected or op not in {
             "key",
             "canvas_text",
             "drag",
@@ -137,14 +159,8 @@ class Task:
             "fill",
             "type",
         }
-        self.proposals += 1
-        self.receipt = "pending"
-        self.progress.append(Milestone(self.steps, op, self.signature(action)))
+        self.progress.append(pending)
         del self.progress[:-12]
-
-    def acknowledge(self, ok: bool) -> None:
-        self.receipt = "acknowledged" if ok else "unconfirmed"
-        self.progress[-1].outcome = self.receipt
 
     def observed(self) -> None:
         if self.progress and self.progress[-1].outcome == "acknowledged":
@@ -156,7 +172,11 @@ class Task:
 
     @property
     def verification_blocked(self) -> bool:
-        return self.blocked or bool(self.progress and self.progress[-1].outcome != "observed")
+        return (
+            self.pending is not None
+            or self.blocked
+            or bool(self.progress and self.progress[-1].outcome != "observed")
+        )
 
     def interrupt_at(self, epoch: int, frame: Frame | None, manual: bool) -> None:
         if self.checklist:
@@ -164,16 +184,17 @@ class Task:
         self.handoff |= manual
         self.fence = (epoch, frame.seq, frame.captured_at_ns) if frame else None
 
-    def fresh(self, epoch: int, frame: Frame) -> bool:
+    def fresh(self, epoch: int, frame: Frame, image_seq: int) -> bool:
         if not self.fence or epoch != self.fence[0]:
             return True
         _, seq, captured = self.fence
-        return frame.seq > seq and (
+        return image_seq > seq and (
             captured is None or frame.captured_at_ns is not None and frame.captured_at_ns > captured
         )
 
     def amend(self, revision: str, supplement: str) -> None:
         if revision:
+            self.held_answer = ""
             self.revision = revision
             self.checklist = None
         if supplement:
@@ -181,11 +202,18 @@ class Task:
             if self.checklist:
                 self.checklist.invalidate()
 
+    @property
+    def details(self) -> list[str]:
+        # The handback reviewer needs the latest answer even before any plan runs.
+        if self.held_answer:
+            return [*self.supplements, self.held_answer][-4:]
+        return list(self.supplements)
+
     def context(self) -> dict:
         return {
             "goal": self.goal,
             "revision": self.revision,
-            "details": list(self.supplements),
+            "details": self.details,
             "progress": [m.snapshot() for m in self.progress],
             "manual_handoff": self.handoff,
             "from_previous_session": bool(self.bookmark),
@@ -198,6 +226,7 @@ class Task:
         return self.proposals > 0
 
     def snapshot(self) -> dict:
+        progress = [*self.progress, self.pending] if self.pending else self.progress
         return {
             "id": self.id,
             "title": " ".join(self.goal.split())[:72],
@@ -205,7 +234,7 @@ class Task:
             "steps": self.steps,
             "proposals": self.proposals,
             "receipt": self.receipt,
-            "progress": [m.snapshot() for m in self.progress],
+            "progress": [m.snapshot() for m in progress[-12:]],
             "handoff": self.handoff,
             "resumable": self.status in {"paused", "review"}
             and not self.needs_review

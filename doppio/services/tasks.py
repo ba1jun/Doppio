@@ -4,6 +4,7 @@ import asyncio
 import time
 
 from ..core.workflows.checklist import review_checklist
+from ..core.workflows.observation import Observation
 from ..domain.context import Conversation, Frame
 from ..domain.decisions import Rejected, question
 from ..domain.tasks import Task, TaskBook, surface
@@ -86,7 +87,12 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
         )
     if not item.bookmark and item.target is None:
         raise Rejected("No verified task window. Give a fresh instruction in the intended window.")
-    if automatic and frame and not item.question and not item.fresh(session.epoch, frame):
+    if (
+        automatic
+        and frame
+        and not item.question
+        and not item.fresh(session.epoch, frame, session.desktop.image_seq)
+    ):
         try:
             async with asyncio.timeout(1.5):
                 await session.desktop.next_frame(frame.seq, frame.window)
@@ -94,7 +100,12 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
             raise Rejected("Waiting for a fresh view. Resume when the window is ready.") from None
         session.check_current()
         frame = session.frame
-    if not surface(frame) or frame.controls_incomplete or time.monotonic() - frame.received > 12:
+    if (
+        not surface(frame)
+        or frame.controls_incomplete
+        or session.desktop.modal_active
+        or time.monotonic() - frame.received > 12
+    ):
         raise Rejected("Resume requires a verified foreground window.")
     if item.target is not None and item.target != surface(frame):
         raise Rejected("Return to the original foreground window before resuming.")
@@ -102,7 +113,7 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
         raise Rejected("Please explicitly resume this task.")
     if not (item.handoff or item.progress or (item.checklist or automatic) and not item.question):
         return "remaining"
-    if not item.fresh(session.epoch, frame):
+    if not item.fresh(session.epoch, frame, session.desktop.image_seq):
         raise Rejected("Wait for a fresh view after the interruption and resume again.")
     if not session.cfg.decision.images:
         raise Rejected("Visual review is unavailable. Inspect and give a fresh instruction.")
@@ -111,7 +122,7 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
         if result == "unknown":
             raise Rejected("Progress needs review. Inspect the result before continuing.")
         return result
-    revision = (session.desktop.image_revision, session.desktop.control_revision)
+    binding = Observation.capture(session.desktop, frame)
     state = {"checkpoint": item.context(), "memory": item.summary}
     votes = await session.models.ask(
         state,
@@ -131,10 +142,9 @@ async def reconcile(session, item: Task, *, automatic: bool) -> str:
     )
     session.check_current()
     if (
-        not frame.same_view(session.frame)
-        or session.frame.surface_seq > frame.seq
-        or revision != (session.desktop.image_revision, session.desktop.control_revision)
+        not binding.current(session.desktop)
         or session.frame.controls_incomplete
+        or session.desktop.modal_active
     ):
         raise Rejected("View changed during task review. Check the window and resume again.")
     if votes.get("progress") not in {"done", "remaining"}:

@@ -66,7 +66,7 @@ If you interrupt a task with another request, use `/new` or explicitly ask Doppi
 
 By default, Doppio also offers to return after recognizing unrelated speech that interrupted work. **Return automatically after interruptions** allows it to recheck and replan on your behalf. Silence alone never starts a task. A changed window, uncertain outcome or unresolved visual check stops the return. A pending clarification can be repeated without dispatching input.
 
-After you take control with the mouse or keyboard, Doppio waits for an explicit handback. Use **Hand back**, `/resume 1` or a spoken handback. A correction or extra detail alone leaves you in control. Doppio checks a fresh view for changes you made and can finish a visibly complete task without repeating it. Task titles and alerts can reveal request text to people looking at the screen.
+After you take control with the mouse or keyboard, Doppio waits for an explicit handback. Use **Hand back**, `/resume 1` or a spoken handback. A correction or extra detail alone leaves you in control. If you were answering a question, Doppio keeps your latest answer for handback. Use `/new TEXT` for an independent task. Doppio checks a fresh view for changes you made and can finish a visibly complete task without repeating it. Task titles and alerts can reveal request text to people looking at the screen.
 
 At most four reminders can be active. Doppio checks visible conditions on the shared foreground window while idle, using the configured visual model. A reminder can miss a brief change or a change in a hidden window. It cannot click, switch windows or confirm an operation. Pausing the session retires reminders. Ending the session, expiration and service restart discard task records.
 

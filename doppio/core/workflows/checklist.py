@@ -40,7 +40,7 @@ async def review_checklist(work: Work, task: Task) -> str:
     state = {
         "current_request": task.goal,
         "revision": task.revision,
-        "details": list(task.supplements),
+        "details": task.details,
         "outcomes": outcomes,
         "verify_outcome": True,
     }

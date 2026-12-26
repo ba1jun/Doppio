@@ -448,7 +448,7 @@ class SessionController:
         pending = self.desktop.pending.get(token)
         return (
             pending is not None
-            and not pending.done()
+            and not pending.future.done()
             and len(self.desktop.pending) == 1
             and "work" in self.jobs
             and not self.jobs["work"].done()
@@ -591,10 +591,12 @@ class SessionController:
                     msg.id == self._task_proposal
                     and self.tasks.current
                     and pending is not None
-                    and not pending.done()
+                    and not pending.future.done()
                 ):
                     self._task_proposal = None
-                    self.tasks.current.acknowledge(msg.result == "ok")
+                    self.tasks.current.acknowledge(
+                        msg.result == "ok", not_delivered=pending.preflight(msg) is not None
+                    )
                     self._publish_tasks()
                 self.desktop.receive(msg)
             case events.Confirmation():
@@ -756,6 +758,9 @@ class SessionController:
         item.status = "running"
         self.state.memory = item.summary
         context = item.context()
+        if item.held_answer:
+            item.supplements = item.details
+            answer, item.held_answer = item.held_answer, ""
         item.handoff = False
         if result == "done":
             self.reply(f"#{item.id} · The requested result is already visible.", spoken=False)
@@ -795,7 +800,10 @@ class SessionController:
             local = None
         # A typed command can be paused while routing is still in flight.
         # Never create a task for speculative or ignored microphone input.
-        if source == "typed" and not local and not self.tasks.current:
+        held = self.tasks.interrupted
+        if not (held and held.handoff and held.question):
+            held = None
+        if source == "typed" and not local and not self.tasks.current and not held:
             created = self.tasks.begin(text, self.frame)
             created.guidance_only = not self.settings.control
             self._publish_tasks()
@@ -887,6 +895,24 @@ class SessionController:
                 self.reply(result, spoken=False)
                 return
             await self._resume(result, source)
+            return
+        elif held:
+            # A reply to the operator's paused task is context only. Never let
+            # a direct shortcut or a new task inherit its pending question.
+            if not held.target or surface(self.frame) != held.target:
+                self.reply("Return to the original foreground window before answering.", spoken=False)
+                return
+            if held.needs_review:
+                self.reply(
+                    f"#{held.id} needs review. Inspect the result before using /new TEXT.", spoken=False
+                )
+                return
+            if intent != "clarify":
+                held.held_answer = text
+            self.reply(
+                f"You have control. Use /resume {held.id} to continue or /new TEXT for a new task.",
+                spoken=False,
+            )
             return
         elif (
             self.tasks.current

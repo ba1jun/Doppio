@@ -478,6 +478,115 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.state.clarification["request"], "Check report")
         self.assertFalse(self.output("action"))
 
+    async def test_takeover_keeps_typed_answers_with_the_question_until_explicit_handback(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which month?")
+        self.send("say", text="Fill the report")
+        await self.settle()
+        self.send("takeover", serial=1)
+        item = self.session.tasks.interrupted
+        self.policy.reason.return_value = plan("click", x=0.4, y=0.5)
+        self.send("say", text="January")
+        await self.settle()
+        self.assertEqual(list(self.session.tasks.records), [item.id])
+        self.assertTrue(item.handoff)
+        self.assertIsNone(self.session.tasks.current)
+        self.assertFalse(self.output("action") or self.output("target_window"))
+        self.assertIn("/resume 1", self.output("reply")[-1]["text"])
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.ask.assert_not_awaited()
+        self.assertTrue(item.handoff)
+        self.send("frame", app="a", window="scope", seq=2, image="manual")
+        self.policy.ask.return_value = {"progress": "remaining"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.ask.assert_awaited_once()
+        self.assertEqual(self.policy.ask.await_args.args[0]["checkpoint"]["details"], ["January"])
+        state = self.policy.reason.await_args.args[0]
+        self.assertIn("January", state["current_request"])
+        self.assertEqual(state["pending_question"]["question"], "Which month?")
+        self.assertTrue(state["resumed_task"]["manual_handoff"])
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_handoff_answer_cannot_follow_a_different_window_or_leak_into_new_task(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which page?")
+        self.send("say", text="Update report")
+        await self.settle()
+        self.send("takeover", serial=1)
+        self.send("frame", app="other", window="wrong", seq=2, image="other")
+        self.send("say", text="Third")
+        await self.settle()
+        self.policy.reason.assert_awaited_once()
+        self.assertTrue(self.session.tasks.interrupted.handoff)
+        self.assertIn("original", self.output("reply")[-1]["text"])
+        self.policy.reason.return_value = plan()
+        self.send("say", text="/new Explain this page")
+        await self.settle()
+        state = self.policy.reason.await_args.args[0]
+        self.assertNotIn("pending_question", state)
+        self.assertNotIn("Third", str(state))
+        self.assertTrue(self.session.tasks.records[1].handoff)
+        self.assertFalse(self.output("action"))
+
+    async def test_handback_rejects_a_modal_even_with_an_unchanged_image(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which page?")
+        self.send("say", text="Update report")
+        await self.settle()
+        self.send("takeover", serial=1)
+        self.send("frame", app="a", window="scope", seq=2, image="manual")
+        self.session.desktop.modal_active = True
+        self.policy.ask.return_value = {"progress": "done"}
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.ask.assert_not_awaited()
+        self.assertTrue(self.session.tasks.records[1].handoff)
+
+    async def test_handback_cannot_use_a_heartbeat_or_a_modal_appearing_during_review(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which page?")
+        self.send("say", text="Update report")
+        await self.settle()
+        self.send("takeover", serial=1)
+        self.send("frame", app="a", window="scope", seq=2, image="")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.ask.assert_not_awaited()
+        self.assertTrue(self.session.tasks.interrupted.handoff)
+
+        async def modal(*args):
+            self.session.desktop.modal_active = True
+            return {"progress": "done"}
+
+        self.policy.ask.side_effect = modal
+        self.send("frame", app="a", window="scope", seq=3, image="current")
+        self.send("say", text="/resume 1")
+        await self.settle()
+        self.policy.ask.assert_awaited_once()
+        self.assertTrue(self.session.tasks.interrupted.handoff)
+        self.assertFalse(self.output("action"))
+
+    async def test_spoken_answer_is_retained_across_a_failed_handback_without_dispatch(self):
+        self.policy.reason.return_value = Plan(alternatives=[{"op": "ask"}], say="Which month?")
+        self.send("say", text="Update report")
+        await self.settle()
+        self.send("takeover", serial=1)
+        self.policy.ask.side_effect = [
+            {"intent": "command"},
+            {"progress": "unknown"},
+            {"progress": "done"},
+        ]
+        self.session.heard("start", "")
+        self.session.heard("final", "January")
+        await self.settle()
+        self.assertTrue(self.session.tasks.interrupted.handoff)
+        self.send("frame", app="a", window="scope", seq=2, image="current")
+        for expected in ("paused", "finished"):
+            self.send("say", text="/resume 1")
+            await self.settle()
+            self.assertEqual(self.session.tasks.records[1].status, expected)
+            self.assertEqual(self.policy.ask.await_args.args[0]["checkpoint"]["details"], ["January"])
+        self.policy.reason.assert_awaited_once()
+        self.assertFalse(self.output("action"))
+
     async def test_manual_handoff_needs_new_frame_and_rechecks_completion(self):
         started = asyncio.Event()
 
@@ -715,6 +824,65 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.session.tasks.records[1].status, "finished")
         self.assertEqual(self.policy.ask.await_args.args[2], "new view")
+
+    async def test_checklisted_fill_can_settle_before_readback_but_not_before_last_key(self):
+        fields = [{"id": "a" * 16, "text": "May"}, {"id": "b" * 16, "text": "June"}]
+        self.send(
+            "controls",
+            window="scope",
+            seq=1,
+            items=[
+                {"id": entry["id"], "role": "AXEmptyField", "label": label}
+                for entry, label in zip(fields, ("Start", "End"), strict=True)
+            ],
+        )
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "fill", "fields": fields}], subgoals=["Start May", "End June"]
+        )
+        self.policy.ask.side_effect = [
+            {"target": "plan", "scope": "other"},
+            {"progress": "done", "g1": "visible", "g2": "visible"},
+        ]
+        self.send("say", text="Fill Start May and End June")
+        await self.settle()
+        self.send("frame", app="a", window="scope", seq=2, image="partial", captured_at_ns=90)
+        self.send("frame", app="a", window="scope", seq=3, image="complete", captured_at_ns=120)
+        self.send("frame", app="a", window="scope", seq=4, image="", captured_at_ns=140)
+        self.assertEqual(self.policy.ask.await_count, 1)
+        self.send("receipt", id=self.output("action")[0]["id"], result="ok", posted_at_ns=100)
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.ask.await_args.args[2], "complete")
+        self.assertEqual(len(self.output("action")), 1)
+
+    async def test_checklisted_insert_ignores_a_partial_paint_and_heartbeat(self):
+        self.send(
+            "frame", app="com.google.Chrome", window="scope", seq=2, image="editor", captured_at_ns=50
+        )
+        field = {"id": "a" * 16, "role": "AXInsertField", "label": "Notes"}
+        self.send("controls", window="scope", seq=2, items=[field])
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "insert", "id": field["id"], "text": "May and June"}],
+            subgoals=["May", "June"],
+        )
+        self.policy.ask.return_value = {"progress": "done", "g1": "visible", "g2": "visible"}
+        self.send("say", text="Insert May and June")
+        await self.settle()
+        (action,) = self.output("action")
+        self.send(
+            "frame", app="com.google.Chrome", window="scope", seq=3, image="partial", captured_at_ns=99
+        )
+        self.send("receipt", id=action["id"], result="ok", posted_at_ns=100)
+        self.send("frame", app="com.google.Chrome", window="scope", seq=4, image="", captured_at_ns=120)
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "running")
+        self.send(
+            "frame", app="com.google.Chrome", window="scope", seq=5, image="complete", captured_at_ns=130
+        )
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.ask.await_args.args[2], "complete")
+        self.assertEqual(len(self.output("action")), 1)
 
     async def test_subgoals_final_fill_needs_a_new_view_after_receipt(self):
         fields = [
