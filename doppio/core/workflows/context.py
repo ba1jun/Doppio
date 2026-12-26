@@ -19,3 +19,4 @@ class Work:
     max_steps: int
     submitted_at: float | None = None
     task: Task | None = None
+    visibility: str = ""

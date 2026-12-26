@@ -113,6 +113,14 @@ class TurnGoal:
         ):
             raise UnverifiedReaction("The requested outcome could not be verified.")
 
+    def rebind(self, frame: Frame, controls: list[dict]) -> None:
+        """Drop visual comparisons, retaining the deadline and previously issued effects."""
+        self.surface = frame
+        self.before = self.incomplete = self.origin = None
+        self.settled = self.distinct = self.last_button = None
+        self.consumed.update(c["id"] for c in controls if _label(c) in self.pressed)
+        self.check(frame)
+
     def repeated_buttons(self, controls: list[dict]) -> set[str]:
         return {c["id"] for c in controls if c["role"] == "AXButton" and _label(c) in self.pressed}
 
@@ -229,7 +237,9 @@ class TurnGoal:
     def check_replay(self, action: Action) -> None:
         # Do this even before attempting to refresh an outdated navigation
         # target. An issued action is never eligible for another proposal.
-        if self.attempted and not isinstance(action, Wait) and action.model_dump() in self.attempted:
+        if (isinstance(action, Press) and action.id in self.consumed) or (
+            self.attempted and not isinstance(action, Wait) and action.model_dump() in self.attempted
+        ):
             raise UnverifiedReaction("Already attempted. Check the result before repeating.")
 
     def review(self, plan: Plan, action: Action, frame: Frame | None, desktop: Desktop) -> None:
@@ -284,10 +294,10 @@ class TurnGoal:
             self.attempted.append(action.model_dump())
             if isinstance(action, Press):
                 self.consumed.add(action.id)
+                self.pressed.update(_label(c) for c in controls if c["id"] == action.id)
                 if action.id in buttons:
                     button = buttons[action.id]
                     self.presses.append(button["label"])
-                    self.pressed.add(_label(button))
                     if not protected:
                         self.last_button = _label(button)
             else:

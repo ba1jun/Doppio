@@ -637,6 +637,85 @@ class LifetimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.policy.reason.await_count, 2)
         self.assertEqual(len(self.output("action")), 1)
 
+    async def test_resume_keeps_only_the_current_steps_routine_verdict(self):
+        self.session.settings = replace(self.session.settings, continuous=True)
+        item = self.session.tasks.begin("Check the next page", self.session.frame)
+        self.session.tasks.interrupt(self.session.state, 1, self.session.frame, manual=False)
+        self.send("frame", app="a", window="scope", seq=2, image="fresh")
+
+        def reviewed(proposal, *_):
+            proposal._routine = proposal.alternatives[0]
+            return proposal._routine
+
+        self.policy.select.side_effect = reviewed
+        self.send("say", text=f"/resume {item.id}")
+        await self.settle()
+        (action,) = self.output("action")
+        self.assertTrue(item.resumed)
+        self.assertTrue(action["routine"])
+        self.assertNotIn("approval", action)
+
+    async def test_resume_does_not_grant_an_unreviewed_step_routine_authority(self):
+        self.session.settings = replace(self.session.settings, continuous=True)
+        item = self.session.tasks.begin("Check the next page", self.session.frame)
+        self.session.tasks.interrupt(self.session.state, 1, self.session.frame, manual=False)
+        self.send("say", text=f"/resume {item.id}")
+        await self.settle()
+        (action,) = self.output("action")
+        self.assertNotIn("routine", action)
+        self.assertNotIn("approval", action)
+
+    async def test_checklist_verifies_observed_gestures_without_enabling_resume(self):
+        from doppio.core.workflows.checklist import review_checklist
+        from doppio.domain.tasks import Checklist
+
+        work = replace(self.session._work(), ui=Mock(turn=1))
+        self.policy.ask.return_value = {"progress": "done", "g1": "visible", "g2": "visible"}
+        for op in ("key", "canvas_text", "drag"):
+            with self.subTest(operation=op):
+                task = self.session.tasks.create("Show totals and hide notes", self.session.frame)
+                task.checklist = Checklist.extract(task.goal, ["Show totals", "hide notes"])
+                task.propose({"op": op}, False)
+                task.acknowledge(True)
+                self.assertEqual(await review_checklist(work, task), "unknown")
+                task.observed()
+                self.assertEqual(await review_checklist(work, task), "done")
+                self.assertTrue(task.needs_review)
+        self.assertEqual(self.policy.ask.await_count, 3)
+
+    async def test_checklist_cannot_certify_protected_or_unresolved_effects(self):
+        from doppio.core.workflows.checklist import review_checklist
+        from doppio.domain.tasks import Checklist
+
+        for op, protected in (("key", True), ("send", False), ("click", False)):
+            task = self.session.tasks.create("Show totals and hide notes", self.session.frame)
+            task.checklist = Checklist.extract(task.goal, ["Show totals", "hide notes"])
+            task.propose({"op": op}, protected)
+            task.acknowledge(op != "click")
+            task.observed()
+            task.propose({"op": "key"}, False)
+            task.acknowledge(True)
+            task.observed()
+            self.assertEqual(
+                await review_checklist(replace(self.session._work(), ui=Mock(turn=1)), task), "unknown"
+            )
+        self.policy.ask.assert_not_awaited()
+
+    async def test_final_key_checks_the_changed_view_before_closing_the_checklist(self):
+        self.policy.reason.return_value = Plan(
+            alternatives=[{"op": "key", "key": "tab"}], subgoals=["Show totals", "hide notes"]
+        )
+        self.policy.ask.return_value = {"progress": "done", "g1": "visible", "g2": "visible"}
+        self.send("say", text="Show totals and hide notes")
+        await self.settle()
+        self.send("receipt", id=self.output("action")[0]["id"], result="ok")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "running")
+        self.send("frame", app="a", window="scope", seq=2, image="new view")
+        await self.settle()
+        self.assertEqual(self.session.tasks.records[1].status, "finished")
+        self.assertEqual(self.policy.ask.await_args.args[2], "new view")
+
     async def test_subgoals_final_fill_needs_a_new_view_after_receipt(self):
         fields = [
             {"id": "a" * 16, "text": "May"},

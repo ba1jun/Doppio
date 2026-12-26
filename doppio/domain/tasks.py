@@ -95,6 +95,7 @@ class Task:
     fence: tuple[int, int, int | None] | None = None
     progress: list[Milestone] = field(default_factory=list)
     blocked: bool = False
+    resume_blocked: bool = False
     supplements: list[str] = field(default_factory=list)
     resumed: bool = False
     guidance_only: bool = False
@@ -120,7 +121,12 @@ class Task:
         # Never let an older, unresolved effect disappear when the journal rolls over.
         if self.progress and self.progress[-1].outcome != "observed":
             self.blocked = True
+        # Observed gestures can be checked visually without authorizing a restart.
+        self.resume_blocked |= op in {"key", "canvas_text", "drag"}
         self.blocked |= protected or op not in {
+            "key",
+            "canvas_text",
+            "drag",
             "press",
             "click",
             "scroll",
@@ -146,6 +152,10 @@ class Task:
 
     @property
     def needs_review(self) -> bool:
+        return self.resume_blocked or self.verification_blocked
+
+    @property
+    def verification_blocked(self) -> bool:
         return self.blocked or bool(self.progress and self.progress[-1].outcome != "observed")
 
     def interrupt_at(self, epoch: int, frame: Frame | None, manual: bool) -> None:

@@ -36,21 +36,15 @@
     }
     return true;
   }
-  if (mode==="create") {
-    doc=app.documents.add(DocumentColorSpace.RGB,size,size);
-    layer=doc.layers.add(); layer.name=label;
-    group=layer.groupItems.add(); group.name=label;
-  } else {
+  if (mode!=="create") {
     if(mode!=="style" && mode!=="tick") return "ERROR Unknown clock operation";
     doc=app.activeDocument;
     layer=owned(doc.layers);
     group=layer && layer.visible && owned(layer.groupItems);
     if(!group || group.hidden || !intact(group)) return "ERROR Clock changed or ambiguous. Inspect the artwork.";
-    if(mode==="style") old=group;
+    if(mode==="style") { old=group; group=null; }
   }
-  var bounds=doc.artboards[0].artboardRect;
-  var cx=(bounds[0]+bounds[2])/2, cy=(bounds[1]+bounds[3])/2;
-  var r=Math.min(bounds[2]-bounds[0],bounds[1]-bounds[3])*0.45;
+  var bounds, cx, cy, r;
   function pt(a,d) { a*=Math.PI/180; return [cx+r*d*Math.sin(a),cy+r*d*Math.cos(a)]; }
   function line(name,a,start,end,width,color) {
     var l=group.pathItems.add(); l.name=name; l.setEntirePath([pt(a,start),pt(a,end)]);
@@ -82,8 +76,16 @@
         throw Error("Readback");
     }
   }
-  if(old) group=layer.groupItems.add();
   try {
+    if(mode==="create") {
+      doc=app.documents.add(DocumentColorSpace.RGB,size,size);
+      layer=doc.layers.add();
+      layer.name=label;
+    }
+    if(mode!=="tick") group=layer.groupItems.add();
+    bounds=doc.artboards[0].artboardRect;
+    cx=(bounds[0]+bounds[2])/2; cy=(bounds[1]+bounds[3])/2;
+    r=Math.min(bounds[2]-bounds[0],bounds[1]-bounds[3])*0.45;
     if(mode!=="tick") drawFace();
     var now=new Date(), s=now.getSeconds(), m=now.getMinutes(), h=now.getHours();
     hand("Hour",30*(h%12)+m/2+s/120,-0.12,0.53);
@@ -92,13 +94,18 @@
       t=group.pathItems.getByName("Paddle");p=pt(s*6,0.77);
       t.left=p[0]-t.width/2;t.top=p[1]+t.height/2;
     }
-    if(old) {
+    if(mode!=="tick") {
       if(!intact(group)) throw Error("Incomplete clock");
       group.name=label;
     }
   } catch(error) {
-    // This is the new, uncommitted replacement. Keep the prior group intact.
-    if(old) group.remove();
+    // Discard unfinished artwork on failure, keeping any prior group intact.
+    if(mode!=="tick" && group) {
+      try { group.remove(); } catch(e) {}
+    }
+    if(mode==="create" && layer) {
+      try { layer.remove(); } catch(e) {}
+    }
     return "ERROR Clock update failed. Inspect the artwork.";
   }
   if(old) old.remove();

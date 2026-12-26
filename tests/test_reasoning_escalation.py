@@ -36,6 +36,16 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
             "check_a0": question("Safe?", {"allow": "Safe", "deny": "Unsafe"}),
         }
 
+    async def test_interruption_abstention_requires_valid_review(self):
+        menu = {
+            "interruption": question("Effect?", {"interrupt": "Stop", "background": "Side conversation"})
+        }
+        self.gateway._decision.ask.side_effect = Abstained({})
+        self.gateway._reasoning.resolve.return_value = {"interruption": "approve"}
+        with self.assertRaises(Rejected):
+            await self.gateway.ask({}, menu)
+        self.gateway._reasoning.resolve.assert_awaited_once()
+
     async def test_local_operation_needs_a_positive_foreground_vote_or_full_resolution(self):
         context = dict(source="typed", front_choice="w1", unique_choices=[], foreground_editor="Editor")
         menu = {
@@ -455,17 +465,20 @@ class ReasoningEscalation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["intent"], "ignore")
         self.gateway._reasoning.resolve.assert_awaited_once()
 
-    async def test_front_unique_window_alone_can_skip_inapplicable_questions(self):
+    async def test_front_unique_window_still_needs_visibility_for_later_focus_loss(self):
         context = {"source": "typed", "front_choice": "w0", "unique_choices": ["w0"]}
         questions = {
             "window": question("Window?", {"w0": "First", "w1": "Second"}),
-            "visibility": question("Show?", {"inspect": "Keep", "present": "Raise"}),
+            "visibility": question(
+                "Show?", {"inspect": "Keep", "prefer": "Try covered", "present": "Raise"}
+            ),
             "distinction": question("Which?", {"unclear": "Unclear", "position": "Ordinal"}),
         }
         self.gateway._decision.ask.side_effect = Abstained({"window": "w0"})
+        self.gateway._reasoning.resolve.return_value = {"visibility": "prefer"}
         result = await self.gateway.ask(context, questions)
-        self.assertEqual(result, {"window": "w0", "visibility": "inspect", "distinction": "unclear"})
-        self.gateway._reasoning.resolve.assert_not_awaited()
+        self.assertEqual(result, {"window": "w0", "visibility": "prefer", "distinction": "unclear"})
+        self.assertEqual(set(self.gateway._reasoning.resolve.await_args.args[1]), {"visibility"})
         self.gateway._decision.ask.side_effect = Abstained({"window": "w1"})
         self.gateway._reasoning.resolve.return_value = {
             "visibility": "present",

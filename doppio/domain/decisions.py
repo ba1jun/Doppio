@@ -46,6 +46,14 @@ class ViewNotPosted(Rejected):
     """The screen preflight expired before any desktop event was posted."""
 
 
+class InputRefused(ViewNotPosted):
+    """Local preflight or a matching native receipt established that no effect started."""
+
+    def __init__(self, reason: str, message: str):
+        self.reason = reason
+        super().__init__(message)
+
+
 class ButtonNotPosted(ViewNotPosted):
     """The native foreground button preflight expired before activation."""
 

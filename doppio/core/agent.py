@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..domain.actions import (
     Action,
@@ -34,6 +34,7 @@ from ..domain.context import Frame
 from ..domain.decisions import (
     ButtonNotPosted,
     FieldNotPosted,
+    InputRefused,
     InvalidPlan,
     MissingTarget,
     NeedsEvidence,
@@ -87,7 +88,7 @@ from .workflows.observation import Observation
 from .workflows.outcomes import TurnGoal
 from .workflows.video import scan
 from .workflows.visual_links import visual_result
-from .workflows.windows import WindowRoute
+from .workflows.windows import InputRecovery, WindowRoute
 
 RECENT_OPERATIONS = 6
 
@@ -251,6 +252,10 @@ async def execute(
     try:
         if route:
             intent = await route.bind(work, intent)
+            if route.choice not in {"", "ask", "none"} and intent == "command":
+                work = replace(work, visibility=route.visibility)
+                if not route.frame.same_surface(work.desktop.frame):
+                    direct = None
         await _execute(work, text, source, intent, direct)
     except (UnverifiedReaction, MissingTarget) as problem:
         if (
@@ -510,16 +515,47 @@ async def plan_steps(
     consecutive_waits = 0
     observed_input: Frame | None = None
     goal = TurnGoal(initial._goal if initial else None)
+    recovery = InputRecovery()
     preflight: tuple[Frame, Action] | None = None
     selected: SelectText | None = None
     selected_view: SelectionView | None = None
     answered = work.state.clarification if source in {"typed", "speech"} else None
+
+    async def recover(before: Frame | None, reason: str = "") -> bool:
+        nonlocal initial, table, observed_input
+        current = work.desktop.frame
+        if (
+            guide
+            or not before
+            or not current
+            or selected
+            or preflight
+            or goal.approval
+            or source not in {"typed", "speech"}
+            or not work.settings.continuous
+            or not work.visibility
+            or before.target != work.state.task_window
+            or (not reason and not current.rebound(before, work.ui.turn))
+        ):
+            return False
+        fresh = await recovery.refresh(work, before, reason=reason, until=goal.deadline)
+        if goal.surface and (
+            not goal.surface.same_surface(fresh) or fresh.surface_seq > goal.surface.seq
+        ):
+            goal.rebind(fresh, work.desktop.controls)
+        initial = table = observed_input = None
+        return True
+
     for step in range(1 if proactive else work.max_steps):
         work.ui.check_current()
+        recovery.check()
         frame = work.desktop.frame
         work.desktop.metric("turn_step", step + 1)
         if work.task:
             work.task.steps += 1
+        if goal.surface and not goal.surface.same_surface(frame):
+            if await recover(goal.surface):
+                frame = work.desktop.frame
         goal.check(frame)
         if (
             not guide
@@ -546,9 +582,21 @@ async def plan_steps(
                 await work.desktop.visible_controls()
             work.ui.check_current()
             if not frame.same_surface(work.desktop.frame):
-                raise Rejected("Window changed during control discovery.")
+                if not await recover(frame):
+                    raise Rejected("Window changed during control discovery.")
             frame = work.desktop.frame
             goal.check(frame)
+        if (
+            frame
+            and not frame.foreground
+            and (
+                work.visibility == "present"
+                or work.visibility == "prefer"
+                and not any(c["role"] == "AXButton" for c in work.desktop.controls)
+            )
+        ):
+            if await recover(frame, "background"):
+                frame = work.desktop.frame
         image = frame.image if frame else ""
         allowed = available(frame.app if frame else None, guide, work.settings.assisted, source)
         if frame and frame.desktop:
@@ -816,6 +864,9 @@ async def plan_steps(
                     plan = Plan(alternatives=plan.alternatives, more=plan.more)
                     work.desktop.metric("editor_plan_refreshed", 1)
         work.ui.check_current()
+        if frame and not frame.same_surface(work.desktop.frame) and await recover(frame):
+            navigation_progress = state.get("navigation_progress", "")
+            continue
         if (
             goal.incomplete
             and len(plan.alternatives) == 1
@@ -1026,6 +1077,14 @@ async def plan_steps(
         ):
             raise Rejected("The view changed during resumed planning. Inspect before continuing.")
         stage = state.get("navigation_progress")
+        if (
+            frame
+            and not frame.same_surface(work.desktop.frame)
+            and not plan._approval
+            and await recover(frame)
+        ):
+            navigation_progress = stage or ""
+            continue
         goal.check_replay(action)
         if indexed_binding and not indexed_binding.current(work.desktop):
             raise MissingTarget("The button inventory changed before dispatch.")
@@ -1128,6 +1187,14 @@ async def plan_steps(
         if action.op in allowed and isinstance(action, (Fill, Insert, Revise)):
             await work.desktop.visible_controls()
             work.ui.check_current()
+            if (
+                frame
+                and not frame.same_surface(work.desktop.frame)
+                and not plan._approval
+                and await recover(frame)
+            ):
+                navigation_progress = stage or ""
+                continue
         if reviewed_table and not reviewed_table.current(work.desktop):
             if (
                 isinstance(action, SelectText)
@@ -1175,6 +1242,7 @@ async def plan_steps(
                 and action == gesture
             ):
                 raise MissingTarget("The requested gesture could not be verified.")
+        recovery.check()
         verify(action, allowed, work, frame)
         if checklist_view and not checklist_view.current(work.desktop):
             raise Rejected("The task view changed during planning. Inspect before continuing.")
@@ -1299,7 +1367,8 @@ async def plan_steps(
                     and button_binding.current(work.desktop)
                 ):
                     button_binding = None
-                progress.check(frame.image if frame else "", data)
+                next_progress = replace(progress)
+                next_progress.check(frame.image if frame else "", data)
                 work.state.insertion = None
                 try:
                     try:
@@ -1314,7 +1383,11 @@ async def plan_steps(
                         if (
                             button_binding
                             and isinstance(action, Press)
-                            and isinstance(refused, ButtonNotPosted)
+                            and (
+                                isinstance(refused, ButtonNotPosted)
+                                or isinstance(refused, InputRefused)
+                                and refused.reason == "repaint"
+                            )
                         ):
                             try:
                                 frame = await recheck_button(work, button_binding, action, state)
@@ -1326,6 +1399,21 @@ async def plan_steps(
                                 raise
                             work.desktop.metric("button_rebound", 1)
                             info = await work.desktop.dispatch(data, frame, routine=True)
+                        elif isinstance(refused, InputRefused):
+                            if (
+                                routine
+                                and not plan.say
+                                and not reinspected
+                                and step + 1 < work.max_steps
+                                and refused.reason
+                                in {"foreground", "background", "repaint", "held", "obscured"}
+                                and action.op
+                                in {"click", "press", "scroll", "drag", "key", "type", "fill", "insert"}
+                                and await recover(frame, refused.reason)
+                            ):
+                                navigation_progress = stage or ""
+                                continue
+                            raise
                         elif (
                             isinstance(action, Click)
                             and action.button == "double"
@@ -1393,6 +1481,10 @@ async def plan_steps(
                         )
                         work.desktop.metric("style_incomplete", 1)
                     raise
+                progress = next_progress
+                if recovery.deadline is not None:
+                    work.desktop.metric("recovery_dispatched", 1)
+                    recovery = InputRecovery()
                 preflight = None
                 remember_insertion(work, frame, action, info)
                 record = {"action": data, "receipt": info or "dispatched, verify on screen"}
@@ -1452,8 +1544,12 @@ async def plan_steps(
                     )
                     work.state.task_window = current.target
                     navigation_progress = "opened_result"
-                elif work.task and work.task.checklist and action.op in {"fill", "insert"}:
-                    # A field readback alone cannot verify the other requested outcomes.
+                elif (
+                    work.task
+                    and work.task.checklist
+                    and action.op in {"fill", "insert", "key", "canvas_text"}
+                ):
+                    # A receipt alone cannot verify the requested outcomes.
                     await work.desktop.settle(frame, pace=work.settings.pace if plan.more else 0)
                 elif plan.more:
                     if action.op in {"compose", "clock", "video", "fill", "insert", "canvas_text"}:
