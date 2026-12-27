@@ -43,8 +43,18 @@ private final class LocalDocument: RangeEditor {
   var acknowledge = true
   var postedReadbacks: [Bool?] = []
   var posts = 0
-  func current(_ span: FieldRevision.Span) -> Bool {
-    focused && span.matches((content.string as NSString).substring(with: span.range))
+  var missingLayouts = 0
+  var conflict = false
+  func checkLayout(_ span: FieldRevision.Span) throws -> Bool {
+    guard focused, span.matches((content.string as NSString).substring(with: span.range)) else {
+      throw Failure("Editor changed")
+    }
+    if selections > 0 && missingLayouts > 0 {
+      missingLayouts -= 1
+      if conflict { throw Failure("Wrong owner") }
+      return false
+    }
+    return true
   }
   func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool? {
     if posts > 0, !postedReadbacks.isEmpty { return postedReadbacks.removeFirst() }
@@ -72,7 +82,7 @@ private final class LocalDocument: RangeEditor {
   var selections = 0
   var posts = 0
   var selection: NSRange? { view.accessibilitySelectedTextRange() }
-  func current(_ span: FieldRevision.Span) -> Bool {
+  func checkLayout(_ span: FieldRevision.Span) throws -> Bool {
     guard let text = view.accessibilityAttributedString(for: span.range) else { return false }
     return span.matches(text.string)
   }
@@ -643,6 +653,28 @@ final class ExactTextTests: XCTestCase {
     XCTAssertEqual(editor.selections, 1)
     XCTAssertEqual(editor.selection, span.range)
     XCTAssertEqual(editor.posts, 0)
+  }
+
+  @MainActor func testPostSelectionLayoutMayLagButConflictingEvidenceStops() async throws {
+    for mode in ["lag", "owner", "neighbor", "timeout"] {
+      let editor = LocalDocument()
+      editor.missingLayouts = mode == "timeout" ? 20 : 2
+      editor.conflict = mode == "owner"
+      editor.selectionOffset = mode == "neighbor" ? 1 : 0
+      do {
+        let result = try await ExactText.apply(
+          editor, span: span, initial: editor.selection!, style: nil, prior: nil, clock: clock
+        ) { true }
+        XCTAssertEqual(mode, "lag")
+        XCTAssertEqual(result.0, "Exact selection verified.")
+        XCTAssertEqual(editor.missingLayouts, 0)
+      } catch {
+        XCTAssertNotEqual(mode, "lag")
+        if mode != "timeout" { XCTAssertEqual(editor.missingLayouts, 1) }
+      }
+      XCTAssertEqual(editor.selections, 1)
+      XCTAssertEqual(editor.posts, 0)
+    }
   }
 
   @MainActor func testRevocationDuringDelayedReadbackStopsWithoutRetry() async throws {

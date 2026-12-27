@@ -116,6 +116,8 @@ When no table was available for a single ordinary edit, [direct editing](../dopp
 
 The [scope checks](../doppio/core/scope.py) can restrict a clear how-to question to guidance. If visual inspection cannot locate a proposed pointer, Terra can offer a reviewed explanation or ask one question without displaying the mark. A safety refusal cannot trigger that recovery.
 
+A repaint during the first planned exact-text review can trigger one new review of the same literal and style before dispatch. This requires a complete scan of the same foreground editor. A conflicting scan or a refusal stops the operation. After input the Mac can poll missing layout evidence within the existing readback deadline. It never repeats the selection or shortcut.
+
 ### Verifying a named insertion
 
 The command panel can retain keyboard focus while another app owns the foreground window. For a process-directed edit, the Mac can accept its own panel as the temporary focus holder only when Chrome still identifies the same focused field and current document. A competing application or different field fails the check.

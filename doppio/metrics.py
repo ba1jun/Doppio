@@ -108,6 +108,7 @@ DECISION_SIGNALS = {
     "routing_refreshed",
     "workspace_refreshed",
     "editor_plan_refreshed",
+    "editor_review_refreshed",
     "goal_act",
     "goal_compare",
     "goal_detail",

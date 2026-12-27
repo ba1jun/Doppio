@@ -1508,6 +1508,53 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
         self.desktop.metric.assert_any_call("editor_plan_refreshed", 1)
 
+    async def test_planned_range_rechecks_repaint_before_single_dispatch(self):
+        self.desktop.controls = [dict(id="d" * 16, role="AXFocusedField", label="Body")]
+        action = SelectText(op="select_text", text="月亮")
+        self.models.reason.return_value = Plan(alternatives=[action])
+        self.desktop.dispatch.return_value = "Exact selection verified."
+
+        def repaint(*args):
+            if self.votes.ask.await_count == 1:
+                self.desktop.frame = replace(self.frame, seq=2, image="toolbar")
+            return self.vote(*args)
+
+        self.votes.ask.side_effect = repaint
+        await plan_steps(self.work, "选中月亮", "typed", False)
+        self.assertEqual(
+            [c.args[2] for c in self.votes.ask.await_args_list], [self.frame.image, "toolbar"]
+        )
+        self.desktop.dispatch.assert_awaited_once()
+        self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
+        self.models.reason.assert_awaited_once()
+
+    async def test_planned_range_repaint_cannot_change_editor_or_override_denial(self):
+        field = dict(id="d" * 16, role="AXFocusedField", label="Body")
+        for mode in ("retarget", "incomplete", "deny"):
+            self.desktop.frame = self.frame
+            self.desktop.controls = [field]
+            self.models.reason.return_value = Plan(
+                alternatives=[SelectText(op="select_text", text="Lune")]
+            )
+
+            def repaint(*args, mode=mode):
+                if self.desktop.frame.seq > 1:
+                    return self.vote(*args) | {"safe": "deny"}
+                self.desktop.frame = replace(
+                    self.frame, seq=2, image="toolbar", controls_incomplete=mode == "incomplete"
+                )
+                if mode == "retarget":
+                    self.desktop.controls = [dict(field, id="e" * 16)]
+                return self.vote(*args)
+
+            self.votes.ask.side_effect = repaint
+            with (
+                self.subTest(mode=mode),
+                self.assertRaises(PolicyDenied if mode == "deny" else MissingTarget),
+            ):
+                await plan_steps(self.work, "Select Lune", "typed", False)
+            self.desktop.dispatch.assert_not_awaited()
+
     async def test_second_repaint_during_tool_review_waits_for_its_scan_before_fresh_vote(self):
         self.desktop.shortcut_scope = "drawing"
         self.goal = "gesture"

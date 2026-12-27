@@ -287,9 +287,10 @@ struct ExactText {
     var sawRequestedStyle = false
     for attempt in 0..<12 {
       if attempt > 0 { try await clock.sleep(for: .milliseconds(20)) }
-      guard !Task.isCancelled, valid(), editor.current(span), valid(),
-        clock.now < deadline
-      else { break }
+      guard !Task.isCancelled, valid(), clock.now < deadline else { break }
+      // Missing geometry can lag the selection or style. A thrown ownership,
+      // text or visibility conflict is terminal, even on a later repaint.
+      guard let ready = try? editor.checkLayout(span), valid(), clock.now < deadline else { break }
       // Some editors briefly omit AXSelectedTextRange while repainting.
       // Poll only with intact ownership and exact bytes. A conflicting
       // selection is terminal, even if the expected range later returns.
@@ -298,6 +299,10 @@ struct ExactText {
         continue
       }
       guard selected == initial || selected == span.range else { break }
+      guard ready else {
+        sawRequestedStyle = false
+        continue
+      }
       if selected == span.range {
         if let style {
           // A transient toolbar or attributed-range value can revert on the
@@ -325,10 +330,14 @@ struct ExactText {
 
 protocol RangeEditor {
   var selection: NSRange? { get }
-  func current(_ span: FieldRevision.Span) -> Bool
+  func checkLayout(_ span: FieldRevision.Span) throws -> Bool
   func read(_ style: ExactText.Style, span: FieldRevision.Span) -> Bool?
   @MainActor func select(_ span: FieldRevision.Span, valid: () -> Bool) throws -> UInt64
   @MainActor func post(_ style: ExactText.Style) throws -> UInt64
+}
+
+extension RangeEditor {
+  func current(_ span: FieldRevision.Span) -> Bool { (try? checkLayout(span)) == true }
 }
 
 /// An AX handoff can briefly expose the owning container before its field
@@ -615,7 +624,7 @@ struct FocusedEditor: RangeEditor {
     guard try checkLayout(span) else { throw Failure("Text bounds unavailable") }
   }
 
-  private func checkLayout(_ span: FieldRevision.Span) throws -> Bool {
+  func checkLayout(_ span: FieldRevision.Span) throws -> Bool {
     let live = try FocusedEditor(surface)
     if let failure = try live.checkFocus().failure { throw failure }
     guard CFEqual(live.node, node),
@@ -641,8 +650,6 @@ struct FocusedEditor: RangeEditor {
     guard focused else { throw Failure("Text focus unavailable") }
     return ready
   }
-
-  func current(_ span: FieldRevision.Span) -> Bool { (try? verify(span)) != nil }
 
   mutating func prepare(_ style: ExactText.Style, span: FieldRevision.Span) async throws -> Bool {
     if let state = try nativeStyle(style, span: span) { return state }

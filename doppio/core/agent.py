@@ -1186,6 +1186,34 @@ async def plan_steps(
                     continue
             if work.desktop.shortcut_scope != scope or not frame.same_view(work.desktop.frame):
                 raise MissingTarget("The active editor changed before dispatch.")
+        if (
+            isinstance(action, SelectText)
+            and not reviewed_table
+            and not step
+            and not guide
+            and not reinspected
+            and frame
+            and plan._routine is action
+            and not plan.say
+            and not plan._approval
+            and len(plan.alternatives) == 1
+            and not frame.same_view(work.desktop.frame)
+        ):
+            # A persistent repaint during planned review cannot be resolved by
+            # waiting for the old pixels. Discard the vote before any input.
+            fresh_plan = Plan(alternatives=[action])
+            fresh = await editor_review_frame(work, state, frame, fresh_plan)
+            if fresh:
+                frame = refreshed_editor = fresh
+                image = frame.image
+                state = state | {"controls": work.desktop.controls}
+                edit_binding = Observation.capture(work.desktop, frame) if edit_binding else None
+                plan = fresh_plan
+                action = await work.models.select(plan, state, image)
+                work.ui.check_current()
+                if action is not proposed or plan._routine is not action:
+                    raise MissingTarget("The requested selection could not be verified.")
+                work.desktop.metric("editor_review_refreshed", 1)
         if refreshed_editor and isinstance(action, (Key, SelectText)):
             current = work.desktop.frame
             if (
@@ -1193,6 +1221,12 @@ async def plan_steps(
                 or current.surface_seq > refreshed_editor.seq
                 or time.monotonic() - refreshed_editor.received >= 12
                 or not same_editor(work.desktop, state, action)
+                or isinstance(action, SelectText)
+                and (
+                    current.controls_incomplete
+                    or current.incomplete_seq != refreshed_editor.incomplete_seq
+                    or work.desktop.modal_active is True
+                )
             ):
                 raise MissingTarget("The refreshed editor changed during review.")
         if frame and isinstance(action, Press) and not work.desktop.controls:
