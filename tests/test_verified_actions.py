@@ -1528,6 +1528,39 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.desktop.dispatch.await_args.args[1].seq, 2)
         self.models.reason.assert_awaited_once()
 
+    async def test_repainted_style_plan_binds_both_effects_to_the_new_review(self):
+        self.desktop.controls = [dict(id="d" * 16, role="AXInsertField", label="Body")]
+        style = StyleText(op="style_text", style="bold", enabled=True)
+        action = SelectText(op="select_text", text="Étoile", then=style)
+        self.models.reason.return_value = Plan(alternatives=[action])
+        self.desktop.dispatch.side_effect = ["Exact selection verified.", "Style verified."]
+
+        def repaint(*args):
+            if self.votes.ask.await_count == 1:
+                self.desktop.frame = replace(self.frame, seq=2, image="toolbar")
+                self.desktop.image_revision = 2
+                self.desktop.controls = [*self.desktop.controls, self.first]
+                self.desktop.control_revision = 2
+            return self.vote(*args)
+
+        def highlight(before, **kwargs):
+            self.desktop.frame = replace(before, seq=3, image="highlight")
+            self.desktop.image_revision = 3
+            return self.desktop.frame
+
+        self.desktop.settle.side_effect = highlight
+        self.votes.ask.side_effect = repaint
+        await plan_steps(self.work, "Bold Étoile", "typed", False)
+        self.assertEqual(
+            [call.args[0]["requested_style"] for call in self.votes.ask.await_args_list],
+            [style.model_dump(), style.model_dump()],
+        )
+        self.assertEqual(
+            [(c.args[0], c.args[1].seq) for c in self.desktop.dispatch.await_args_list],
+            [(action.model_dump(), 2), (style.model_dump(), 3)],
+        )
+        self.desktop.metric.assert_any_call("style_review_local", 1)
+
     async def test_planned_range_repaint_cannot_change_editor_or_override_denial(self):
         field = dict(id="d" * 16, role="AXFocusedField", label="Body")
         for mode in ("retarget", "incomplete", "deny"):
