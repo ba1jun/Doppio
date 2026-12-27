@@ -1271,6 +1271,24 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             await plan_steps(self.work, self.request, "typed", False, initial=self.outcome_plan())
         self.assertEqual(self.desktop.dispatch.await_count, 1)
 
+    async def test_direct_button_cannot_survive_reentry_or_new_overlay(self):
+        for mode in ("reentry", "overlay", "incomplete"):
+            self.work.state.clarification = None
+            self.desktop.frame = replace(
+                self.frame,
+                seq=3,
+                surface_seq=2 if mode == "reentry" else 1,
+                incomplete_seq=2 if mode == "incomplete" else self.frame.incomplete_seq,
+            )
+            self.desktop.modal_active = mode == "overlay"
+            direct = self.direct("single", button_goal="gesture")
+            self.models.reason.return_value = Plan(alternatives=[Finish(op="ask")], say="Which window?")
+            self.models.select.side_effect = lambda p, *_: p.alternatives[0]
+            with self.subTest(mode=mode):
+                await execute(self.work, self.request, "typed", "command", direct=direct)
+                self.assertEqual(self.models.reason.await_args.args[0]["verification"], "missing_target")
+                self.desktop.dispatch.assert_not_awaited()
+
     async def test_explicit_gesture_overrides_more_and_does_not_act_on_dialog(self):
         self.goal = "gesture"
         self.models.reason.return_value = Plan(

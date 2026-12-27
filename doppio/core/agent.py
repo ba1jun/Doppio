@@ -528,8 +528,17 @@ async def _execute(
                 work.ui.check_current()
             frame = work.desktop.frame
             if (
-                direct.frame.same_surface(frame)
-                and (direct.frame.same_view(frame) or frame.app == "com.google.Chrome")
+                not direct.frame.same_surface(frame)
+                or frame.surface_seq > direct.frame.seq
+                or frame.controls_incomplete
+                or frame.incomplete_seq != direct.frame.incomplete_seq
+                or time.monotonic() - direct.frame.received >= 12
+                or work.desktop.modal_active is True
+                and not direct.button.get("modal")
+            ):
+                raise MissingTarget("The requested button's window changed.")
+            if (
+                (direct.frame.same_view(frame) or frame.app == "com.google.Chrome")
                 and frame.foreground
                 and direct.button in work.desktop.controls
                 and sum(

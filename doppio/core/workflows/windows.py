@@ -187,8 +187,7 @@ class WindowRoute:
             work.state.task_window = current.target
             # A request about an existing app should reach the grounded planner,
             # not the separate, screen-independent launch shortcut.
-            if not current.foreground or show:
-                return "command"
+            return "command"
         return intent
 
 
