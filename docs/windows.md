@@ -8,7 +8,7 @@ If capture stalls, access is revoked, or a different window returns after the no
 
 The microphone stays off until you click it. A keyboard session opens the system output only when a spoken reply arrives. Neither starting the session nor changing focus submits a command. **Proactive hints** starts off. **Run routine actions** starts on and remembers an explicit opt-out. Choose **Pause Doppio** in the menu bar or hide Doppio to stop sharing and listening. Press Escape twice to end the session. The square Stop button cancels a task and leaves the session active. Dedicated microphone diagnostics and generated evaluation surfaces have their own explicit scopes.
 
-When the window decision identifies an existing window, Doppio plans on that surface even if the general routing decision suggested navigation. A new destination can still use the launch path when no existing window was selected. A web search requires a separate review of a single query and positive evidence of a lookup request in both control modes.
+When the window decision identifies an existing window, Doppio plans on that surface even if the general routing decision suggested navigation. A new destination can still use the launch path when no existing window was selected. A web search requires a separate review of a single query and positive evidence of a lookup request in both control modes. A launch or search may tolerate a repaint. Switching away and back before dispatch invalidates the request.
 
 ## Launch and suspension
 
