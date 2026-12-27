@@ -523,9 +523,23 @@ class NativeDesktop:
             # A frame can arrive after this callback but before dispatch() resumes.
             future.set_result((msg, self.frame.seq if self.frame else -1))
 
-    async def next_frame(self, after: int, window: str | None = None) -> Frame:
+    async def next_frame(
+        self, after: int, window: str | None = None, *, or_controls: bool = False
+    ) -> Frame:
         async with asyncio.timeout(4):
             while not self.frame or self.frame.seq <= after:
+                # Only browser readiness accepts a late scan for the exact
+                # current image. It cannot advance a post-input frame fence.
+                if (
+                    or_controls
+                    and self.frame
+                    and self.frame.seq == after
+                    and self._labels_seq >= self.image_seq
+                    and self.controls
+                    and not self.frame.controls_incomplete
+                ):
+                    self.ensure_current()
+                    break
                 self.changed.clear()
                 await self.changed.wait()
             if window and self.frame.window != window:

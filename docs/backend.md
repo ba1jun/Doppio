@@ -116,6 +116,8 @@ When no table was available for a single ordinary edit, [direct editing](../dopp
 
 The [scope checks](../doppio/core/scope.py) can restrict a clear how-to question to guidance. If visual inspection cannot locate a proposed pointer, Terra can offer a reviewed explanation or ask one question without displaying the mark. A safety refusal cannot trigger that recovery.
 
+For browser launches and navigation, the source service can be ready before the editor exposes field labels. Destination readiness can wake on a complete, nonempty scan of the current image. The scan does not advance the frame sequence or establish an effect. Input settlement still requires its own post-dispatch evidence.
+
 ### Verifying a named insertion
 
 The command panel can retain keyboard focus while another app owns the foreground window. For a process-directed edit, the Mac can accept its own panel as the temporary focus holder only when Chrome still identifies the same focused field and current document. A competing application or different field fails the check.
