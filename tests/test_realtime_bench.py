@@ -538,10 +538,15 @@ class ProtocolTests(unittest.TestCase):
     def test_observer_and_live_are_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            plan = dict(card={"name": "observer"}, groups={"work": ["x"]}, schedule=[["x", 1]])
+            plan = dict(
+                agent_id="observer-id",
+                card={"name": "observer"},
+                groups={"work": ["x"]},
+                schedule=[["x", 1]],
+            )
             (folder / "plan.json").write_text(json.dumps(plan))
             (folder / "runs.jsonl").write_text(
-                json.dumps(dict(task="x", attempt=1, status="scored", score=0))
+                json.dumps(dict(task="x", attempt=1, status="scored", score=0, agent_id="observer-id"))
             )
             result = report(folder)
             self.assertEqual(result["scope"], "observer")
@@ -549,6 +554,23 @@ class ProtocolTests(unittest.TestCase):
             self.assertNotIn("pass_at_1", result["rounds"]["1"])
             self.assertNotIn("pass_cubed", result["groups"]["work"])
             self.assertEqual(result["diagnostics"][0]["root_cause"], "Unknown")
+
+    def test_imported_observer_scores_cannot_become_model_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            plan = dict(
+                agent_id="live-id", card={"name": "Doppio"}, groups={"work": ["x"]}, schedule=[["x", 1]]
+            )
+            (folder / "plan.json").write_text(json.dumps(plan))
+            log = folder / "runs.jsonl"
+            for identity in ({"agent_id": "observer-id"}, {}):
+                log.write_text(
+                    json.dumps(dict(task="x", attempt=1, status="scored", score=0, **identity))
+                )
+                with self.assertRaisesRegex(ValueError, "agent card"):
+                    report(folder)
+            log.write_text(json.dumps(dict(task="x", attempt=1, status="invalid", score=None)))
+            self.assertEqual(report(folder)["unscored"], 1)
 
     def test_only_complete_matching_official_result(self):
         row = dict(

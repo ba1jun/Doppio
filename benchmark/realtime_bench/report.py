@@ -183,6 +183,9 @@ def diagnose(row):
 def report(folder):
     meta = json.loads((folder / "plan.json").read_text())
     rows = [json.loads(s) for s in (folder / "runs.jsonl").read_text().splitlines()]
+    agent_id = meta["agent_id"]
+    if not agent_id or any(row.get("agent_id") != agent_id for row in rows if row["status"] == "scored"):
+        raise ValueError("Scored attempt does not match the planned agent card")
     schedule = [tuple(item) for item in meta["schedule"]]
     result = summarize(schedule, rows)
     result["groups"] = {}
