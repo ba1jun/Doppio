@@ -435,6 +435,24 @@ class ProtocolTests(unittest.TestCase):
         events.extend([(6, "job_error", 1), (7, "rejected", 1)])
         self.assertEqual(diagnose(row)["stop"], "controller_error")
 
+    def test_terminal_rejection_is_separate_from_the_first_signal(self):
+        for prior, terminal, expected in [
+            (["goal_blocked"], ["invalid_plan"], "invalid_plan"),
+            (["settle_timeout", "effect_unknown"], ["invalid_plan"], "invalid_plan"),
+            ([], ["input_view_changed", "input_view_wait_ms"], "input_view_changed"),
+            ([], ["typing_view_changed", "typing_view_wait_ms"], "typing_view_changed"),
+        ]:
+            names = prior + terminal + ["job_error", "rejected", "work_done"]
+            policy = dict(stop="controller_error", events=[(i, n, 1) for i, n in enumerate(names)])
+            row = dict(task="a", attempt=1, status="scored", score=0, policy=policy)
+            info = diagnose(row)
+            self.assertEqual(info["signal"], names[0])
+            self.assertEqual(info["stop"], expected)
+            self.assertEqual(info["raw_stop"], "controller_error")
+            self.assertEqual(info["root_cause"], "Unknown")
+            policy["events"].extend([(10, "job_error", 1), (11, "timeout", 1)])
+            self.assertEqual(diagnose(row)["stop"], "controller_error")
+
     def test_diagnostic_separates_a_proposal_from_a_stale_dispatch(self):
         events = [(1, "proposed_click", 1), (2, "selection_ms", 15)]
         row = dict(task="a", attempt=1, status="scored", policy=dict(stop="question", events=events))

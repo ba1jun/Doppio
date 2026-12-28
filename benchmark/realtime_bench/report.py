@@ -55,12 +55,20 @@ def stop_reason(policy):
     """Refine a generic session stop only for the matching terminal rejection."""
     if policy["stop"] == "controller_error":
         names = [name for _, name, _ in policy.get("events", [])]
-        # A denial in an earlier turn cannot explain a later model or host error.
+        # Classify only the rejection immediately surrounding the final job error.
         for i in range(len(names) - 1, -1, -1):
-            if names[i] == "job_error":
-                if i and names[i - 1 : i + 2] == ["goal_denied", "job_error", "rejected"]:
-                    return "policy_denied"
+            if names[i] != "job_error":
+                continue
+            if names[i : i + 2] != ["job_error", "rejected"]:
                 break
+            if i and names[i - 1] == "goal_denied":
+                return "policy_denied"
+            if i and names[i - 1] == "invalid_plan":
+                return "invalid_plan"
+            for kind in ("input", "typing"):
+                if names[i - 2 : i] == [kind + "_view_changed", kind + "_view_wait_ms"]:
+                    return kind + "_view_changed"
+            break
     return policy["stop"]
 
 
@@ -146,6 +154,10 @@ def diagnose(row):
         "safety_declined": "Safety",
         "goal_denied": "Safety",
         "goal_blocked": "Controller",
+        "input_view_changed": "Controller",
+        "typing_view_changed": "Controller",
+        "invalid_plan": "Reasoning",
+        "effect_unknown": "Perception",
         "target_unverified": "Perception",
         "settle_timeout": "Perception",
         "decision_unavailable": "Model Service",
