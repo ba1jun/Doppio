@@ -139,6 +139,95 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await asyncio.wait_for(job, 2)).seq, 3)
                 self.assertEqual(await asyncio.wait_for(run, 2), "task")
 
+    async def test_interruption_cancels_before_delayed_act_reply(self):
+        _, event = await self.propose()
+        self.c.events.put_nowait(event)
+        acting = asyncio.Event()
+        closed = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def respond(path, body):
+            if path == "act":
+                acting.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    closed.set()
+            if path == "cancel":
+                self.assertFalse(closed.is_set())
+                self.assertEqual(body, {"action_ids": [event["id"]]})
+                cancelled.set()
+                return dict(cancelled=[event["id"]], started=[])
+            await acting.wait()
+            if body["newer_than"] == "frame-1":
+                return frame(2)
+            if not cancelled.is_set():
+                return dict(frame(2), user_messages=[{"text": "stop"}])
+            return dict(kind="ended", cause="task")
+
+        self.ep.call.side_effect = respond
+        with (
+            patch.object(self.c, "start"),
+            patch("aiohttp.ClientSession.post", side_effect=AssertionError),
+        ):
+            self.assertEqual(await asyncio.wait_for(self.game.run(), 2), "task")
+        self.assertTrue(closed.is_set())
+        self.assertEqual(self.game.stopped, "revoked")
+        self.assertEqual(self.trace.counts["cancelled_before_start"], 1)
+        self.assertEqual(self.trace.counts["receipt_ms"], 0)
+        self.assertEqual([c.args[0] for c in self.ep.call.await_args_list].count("act"), 1)
+
+    async def test_look_can_settle_before_delayed_acknowledgement(self):
+        job, event = await self.propose()
+        self.c.events.put_nowait(event)
+        acting = asyncio.Event()
+        acknowledged = asyncio.Event()
+
+        async def respond(path, body):
+            if path == "act":
+                acting.set()
+                await asyncio.shield(job)
+                acknowledged.set()
+                return dict(kind="received", action_id=event["id"])
+            await acting.wait()
+            if body["newer_than"] == "frame-1":
+                return dict(frame(2), results=[applied(event["id"])])
+            if body["newer_than"] == "frame-2":
+                self.assertFalse(job.done())
+                return frame(3)
+            await acknowledged.wait()
+            return dict(kind="ended", cause="task")
+
+        self.ep.call.side_effect = respond
+        with patch.object(self.c, "start"):
+            self.assertEqual(await asyncio.wait_for(self.game.run(), 2), "task")
+        self.assertEqual(job.result().seq, 3)
+        self.assertEqual(self.trace.counts["receipt_ms"], 1)
+        self.assertEqual([c.args[0] for c in self.ep.call.await_args_list].count("act"), 1)
+
+    async def test_referee_end_drains_pending_act_without_replay(self):
+        _, event = await self.propose()
+        self.c.events.put_nowait(event)
+        acting = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def respond(path, body):
+            if path == "act":
+                acting.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    closed.set()
+            await acting.wait()
+            return dict(kind="ended", cause="task")
+
+        self.ep.call.side_effect = respond
+        with patch.object(self.c, "start"):
+            self.assertEqual(await asyncio.wait_for(self.game.run(), 2), "task")
+        self.assertTrue(closed.is_set())
+        self.assertCountEqual([c.args[0] for c in self.ep.call.await_args_list], ["look", "act"])
+        self.assertEqual(self.trace.counts["receipt_ms"], 0)
+
     async def test_frame_bundled_with_receipt_is_not_reaction_evidence(self):
         job, event = await self.propose()
         self.ep.call.return_value = dict(kind="received", action_id=event["id"])

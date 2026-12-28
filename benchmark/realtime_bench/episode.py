@@ -33,6 +33,7 @@ class Episode:
         self.controller = controller
         self.trace = trace
         self.profile = profile
+        self.read = None
         self.packet = None
         self.ack = None
         self.stopped = None if controller else "observer"
@@ -108,7 +109,35 @@ class Episode:
         if c.revoked():
             await self.stop("revoked")
 
-    async def submit(self, event=None, *, look_pending=False):
+    async def post(self, body):
+        before = time.monotonic()
+        response = await self.endpoint.call("act", body)
+        received = time.monotonic()
+        self.trace.record("act_ms", (received - before) * 1000)
+        return response, received
+
+    async def stream_act(self, body):
+        # Only the transport runs concurrently. Keep a single writer for the
+        # controller, including revocation while the act reply is in flight.
+        post = asyncio.create_task(self.post(body))
+        try:
+            while not post.done():
+                if self.read is None:
+                    self.read = asyncio.create_task(self.look())
+                await asyncio.wait((post, self.read), return_when=asyncio.FIRST_COMPLETED)
+                if post.done():
+                    break
+                packet = self.read.result()
+                self.read = None
+                await self.receive(packet)
+                if self.end or self.stopped:
+                    return None
+            return post.result()
+        finally:
+            post.cancel()
+            await asyncio.gather(post, return_exceptions=True)
+
+    async def submit(self, event=None, *, monitor=False):
         c = self.controller
         frame = self.packet
         if event is not None:
@@ -149,9 +178,13 @@ class Episode:
         }
         if not self.streaming:
             body["decision_id"] = frame["decision_id"]
-        before = time.monotonic()
-        response = await self.endpoint.call("act", body)
-        self.trace.record("act_ms", (time.monotonic() - before) * 1000)
+        if monitor:
+            reply = await self.stream_act(body)
+            if reply is None:
+                return
+            response, received = reply
+        else:
+            response, received = await self.post(body)
         kind = response["kind"]
         if kind == "ended":
             self.end = response["cause"]
@@ -170,10 +203,10 @@ class Episode:
                 return
             if kind != "settled":
                 raise ProtocolError("Unknown streaming receipt")
-            if look_pending and response["execution"]["status"] == "applied":
+            if self.read is not None and response["execution"]["status"] == "applied":
                 # A concurrent look can finish before this act. Consume that
                 # packet before exposing the receipt to the desktop controller.
-                return response, time.monotonic()
+                return response, received
             result = response
         else:
             if kind != "turn_settled":
@@ -192,44 +225,44 @@ class Episode:
 
     async def run(self):
         c = self.controller
-        read = event = None
+        event = None
         try:
             if c:
                 c.start()
             while not self.end:
-                if read is None and (self.streaming or self.packet is None or self.ack is not None):
-                    read = asyncio.create_task(self.look())
+                if self.read is None and (self.streaming or self.packet is None or self.ack is not None):
+                    self.read = asyncio.create_task(self.look())
                 if (
                     self.packet
                     and not self.stopped
                     and event is None
-                    and (self.streaming or (read is None and not self.idle))
+                    and (self.streaming or (self.read is None and not self.idle))
                 ):
                     event = asyncio.create_task(c.events.get())
-                if read is None and event is None:
+                if self.read is None and event is None:
                     # The referee owns the clock. Settle empty turns without generating input.
                     await asyncio.sleep(0.25)
                     await self.submit()
                     continue
                 ready, _ = await asyncio.wait(
-                    [t for t in (read, event) if t], return_when=asyncio.FIRST_COMPLETED
+                    [t for t in (self.read, event) if t], return_when=asyncio.FIRST_COMPLETED
                 )
-                if read in ready:
-                    await self.receive(read.result())
-                    read = None
+                if self.read in ready:
+                    await self.receive(self.read.result())
+                    self.read = None
                 if event in ready:
                     if not self.end and not self.stopped:
-                        settled = await self.submit(event.result(), look_pending=read is not None)
+                        settled = await self.submit(event.result(), monitor=self.streaming)
                         if settled:
-                            await self.receive(await read, settled=settled)
-                            read = None
+                            await self.receive(await self.read, settled=settled)
+                            self.read = None
                     event = None
             return self.end
         finally:
-            for task in (read, event):
+            for task in (self.read, event):
                 if task:
                     task.cancel()
-            await asyncio.gather(*(t for t in (read, event) if t), return_exceptions=True)
+            await asyncio.gather(*(t for t in (self.read, event) if t), return_exceptions=True)
             await self.stop((self.idle or "referee") if self.end else "aborted")
 
 
