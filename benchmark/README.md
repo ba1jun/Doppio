@@ -2,6 +2,8 @@
 
 Keep benchmarks outside the desktop agent. Use a disposable environment for interactive checks and keep all trajectories and reports in ignored `results/`. Start with `make setup` and the [provider configuration](../docs/models.md). Live checks call configured services and can incur charges.
 
+See [Realtime-Bench 1.5](realtime_bench/README.md) for the isolated Linux streaming and turn-based evaluation.
+
 ## Controller and host checks
 
 | Command | Measurement |
