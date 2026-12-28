@@ -13,13 +13,13 @@ from unittest.mock import AsyncMock, patch
 import yaml
 from PIL import Image
 
-from benchmark.agent import ACTION, GuestModels
-from benchmark.realtime_bench.adapter import Controller, screen, translate
+from benchmark.agent import ACTION, GuestModels, guest_state, routine_input
+from benchmark.realtime_bench.adapter import Controller, guest_ops, screen, translate
 from benchmark.realtime_bench.environment import Endpoint, ProtocolError
 from benchmark.realtime_bench.episode import Episode, cancel, play
 from benchmark.realtime_bench.metrics import Trace
-from benchmark.realtime_bench.report import diagnose, report, summarize
-from benchmark.realtime_bench.runner import HARNESS, SUITE, score
+from benchmark.realtime_bench.report import diagnose, report, step_intervals, summarize
+from benchmark.realtime_bench.runner import HARNESS, SUITE, collect, score
 from doppio.config import Config
 from doppio.domain.actions import Plan
 from doppio.models import Rejected
@@ -133,6 +133,45 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.c.pending)
         self.assertEqual(self.trace.counts["receipt_ms"], 1)
         self.assertIsNone(self.trace.summary("closed")["first_effective_ms"])
+
+    async def test_drag_requires_current_routine_scope_and_guest_capability(self):
+        drag = dict(op="drag", x=0, y=1, end=dict(x=1, y=0))
+        self.game.sheet["action_types"] = ["drag"]
+        models = self.c.models
+        models.guest_ops = guest_ops(self.game.sheet["action_types"])
+        models._reasoning = AsyncMock()
+        models._decision = AsyncMock()
+        models._reasoning.reason.return_value = Plan(alternatives=[drag], more=True)
+
+        async def review(state, questions, image="", *args, **kwargs):
+            votes = dict(goal="outcome", pick="a0", check_a0="allow", scope_a0="routine")
+            return {k: votes[k] for k in questions}
+
+        models._decision.ask.side_effect = review
+        self.c.accept("say", text=self.c.request)
+        event = await asyncio.wait_for(self.c.events.get(), 3)
+        self.assertEqual(event["event"], "action")
+        self.assertTrue(event["routine"])
+        with self.assertRaises(Rejected):
+            routine_input(event, self.c.session.frame)
+        for change in [dict(routine=False), dict(seq=0), dict(approval="admin")]:
+            with self.assertRaises(Rejected):
+                self.c.prepare(dict(event, **change))
+        self.ep.call.return_value = applied(event["id"])
+        await self.game.submit(event)
+        self.ep.call.assert_awaited_once()
+        self.assertEqual(
+            self.ep.call.await_args.args[1]["action"],
+            dict(type="drag", parameters=dict(x1=20, y1=488, x2=658, y2=10)),
+        )
+        self.assertEqual(self.trace.counts["receipt_ms"], 1)
+
+    async def test_unoffered_input_never_reaches_tide(self):
+        _, event = await self.propose()
+        self.game.sheet["action_types"] = ["key"]
+        await self.game.submit(event)
+        self.assertEqual(self.game.stopped, "unsupported")
+        self.ep.call.assert_not_awaited()
 
     async def test_new_frame_before_submission_invalidates_a_reviewed_action(self):
         _, event = await self.propose()
@@ -340,6 +379,16 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(Rejected):
             action(op="click", button="option", x=0, y=0)
 
+    def test_intersect_capabilities_and_reject_empty_drag(self):
+        state = dict(available_ops=["click", "drag", "scroll", "wait", "open"])
+        self.assertEqual(
+            guest_state(state, None, ops=guest_ops(["drag", "hold_key"]))["available_ops"],
+            ["drag", "wait"],
+        )
+        self.assertNotIn("drag", guest_state(state, None)["available_ops"])
+        with self.assertRaises(Rejected):
+            action(op="drag", x=0, y=0, end=dict(x=0.00001, y=0))
+
     def test_keys_and_literal_text(self):
         self.assertEqual(
             action(op="key", modifiers=["ctrl"], key="plus")["parameters"], dict(key="ctrl+shift+=")
@@ -413,6 +462,61 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize(schedule, rows + [rows[0]])
 
+    def test_tide_steps_require_one_consistent_trace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            trace = folder / "agent" / "task" / "episode_trace.jsonl"
+            trace.parent.mkdir(parents=True)
+            result = {"streaming": {"actions": {"outcomes": {"applied": 2}}}}
+
+            def stream(stamp, status="applied", attempt="a"):
+                data = dict(status=status, finished_at=stamp)
+                return (
+                    json.dumps(
+                        dict(
+                            attempt_id=attempt,
+                            event="KernelRecord",
+                            payload=dict(kind="ActionResolved", data=data),
+                        )
+                    )
+                    + "\n"
+                )
+
+            for bad in [
+                stream(1),
+                stream(3) + stream(2),
+                stream(1) + stream(2, attempt="b"),
+                stream(1) + stream(float("nan")),
+                "{",
+            ]:
+                trace.write_text(bad)
+                self.assertIsNone(step_intervals(folder, "task", "streaming", result))
+            trace.write_text(stream(1) + stream(2, "cancelled") + stream(4))
+            self.assertEqual(step_intervals(folder, "task", "streaming", result), [3])
+            trace.write_text(
+                "".join(
+                    json.dumps(
+                        dict(attempt_id="a", event="ActionApplied", payload={"action_clock_position": t})
+                    )
+                    + "\n"
+                    for t in [2, 4, 7]
+                )
+            )
+            self.assertEqual(step_intervals(folder, "task", "turn_based", {}), [2, 3])
+
+    def test_time_per_step_pools_intervals_and_never_bridges_trials(self):
+        schedule = [("a", 1), ("b", 1), ("c", 1)]
+        rows = [
+            dict(task=t, attempt=1, status="scored", score=0, step_intervals_s=gaps)
+            for t, gaps in zip("abc", [[1, 2], [6], []], strict=True)
+        ]
+        result = summarize(schedule, rows)
+        self.assertEqual(result["time_per_step_s"], 3)
+        self.assertEqual(result["episodes_with_steps"], 2)
+        rows[1]["step_intervals_s"] = None
+        self.assertIsNone(summarize(schedule, rows)["time_per_step_s"])
+        self.assertIsNone(summarize(schedule, rows[:-1])["time_per_step_s"])
+
     def test_observer_and_live_are_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -424,6 +528,7 @@ class ProtocolTests(unittest.TestCase):
             result = report(folder)
             self.assertEqual(result["scope"], "observer")
             self.assertNotIn("pass_at_1", result)
+            self.assertNotIn("pass_at_1", result["rounds"]["1"])
             self.assertNotIn("pass_cubed", result["groups"]["work"])
             self.assertEqual(result["diagnostics"][0]["root_cause"], "Unknown")
 
@@ -462,3 +567,54 @@ class ProtocolTests(unittest.TestCase):
         ]:
             with self.assertRaises(ProtocolError):
                 score(dict(groups=[dict(group, **change)]), "x", "streaming", "Work", "id")
+
+
+class ScheduleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_workers_finish_active_round_and_stop_after_invalid(self):
+        meta = dict(
+            jobs=2,
+            card={"settings": {"source_sha256": "fixed"}},
+            agent_id="agent",
+            groups={"work": ["a", "b"]},
+            schedule=[(t, i) for i in [1, 2, 3] for t in "ab"],
+        )
+        loop = asyncio.get_running_loop()
+        log = io.StringIO()
+
+        async def run(pool, fn, task, *args):
+            await asyncio.sleep(0)
+            return dict(status="scored", score=0) if task == "b" else dict(error="ProtocolError")
+
+        with (
+            patch("benchmark.realtime_bench.runner.fingerprint", return_value="fixed"),
+            patch.object(loop, "run_in_executor", side_effect=run),
+            patch("builtins.print"),
+        ):
+            await collect(meta, Path("card"), None, log)
+        rows = list(map(json.loads, log.getvalue().splitlines()))
+        self.assertEqual([(r["task"], r["attempt"]) for r in rows], [("a", 1), ("b", 1)])
+        self.assertEqual(meta["halt"], "invalid_episode")
+
+    async def test_provider_error_prevents_another_attempt(self):
+        meta = dict(
+            jobs=1,
+            card={"settings": {"source_sha256": "fixed"}},
+            agent_id="agent",
+            groups={"work": ["a"]},
+            schedule=[("a", 1), ("a", 2)],
+        )
+
+        async def fail(*args):
+            args[-1].update(
+                status="scored", score=0, policy=dict(model_failures={"TimeoutError": 1}, counts={})
+            )
+
+        log = io.StringIO()
+        with (
+            patch("benchmark.realtime_bench.runner.fingerprint", return_value="fixed"),
+            patch("benchmark.realtime_bench.runner.episode", side_effect=fail),
+            patch("builtins.print"),
+        ):
+            await collect(meta, Path("card"), None, log)
+        self.assertEqual(len(log.getvalue().splitlines()), 1)
+        self.assertEqual(meta["halt"], "model_failure_without_dispatch")

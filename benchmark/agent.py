@@ -110,11 +110,11 @@ def observation(screen: str, profile: str):
         return size, base64.b64encode(buf.getvalue()).decode(), "jpg"
 
 
-def guest_state(state, task_date):
+def guest_state(state, task_date, *, ops=GUEST_OPS):
     """Only platform capabilities and guest time differ from the controller snapshot."""
     adapted = dict(state)
     if "available_ops" in state:
-        available = set(state["available_ops"]) & GUEST_OPS
+        available = set(state["available_ops"]) & ops
         if "scroll" in available and state.get("continuous") is True:
             adapted["routine_scroll_limit"] = SCROLL_LIMIT
         else:
@@ -144,6 +144,7 @@ def guest_questions(questions):
 class GuestModels(DesktopModels):
     """Adapt the platform description. The app gateway owns all choices and recovery."""
 
+    guest_ops = GUEST_OPS
     task_date = None
     wait_for_frame = None
     finished = False
@@ -171,7 +172,7 @@ class GuestModels(DesktopModels):
         return votes
 
     async def reason(self, state, image="", *, mode="mac", fmt="jpg", effort=None):
-        adapted = guest_state(state, self.task_date)
+        adapted = guest_state(state, self.task_date, ops=self.guest_ops)
         plan = await super().reason(
             adapted,
             image,
@@ -179,7 +180,7 @@ class GuestModels(DesktopModels):
             fmt=image_format(image, fmt),
             effort=effort,
         )
-        allowed = set(adapted.get("available_ops", GUEST_OPS))
+        allowed = set(adapted.get("available_ops", self.guest_ops))
         if any(a.op not in allowed for a in plan.alternatives):
             raise Rejected("Unsupported guest operation")
         for op in {a.op for a in plan.alternatives}:
@@ -189,7 +190,10 @@ class GuestModels(DesktopModels):
     async def select(self, plan, state, image="", fmt="jpg"):
         try:
             action = await super().select(
-                plan, guest_state(state, self.task_date), image, image_format(image, fmt)
+                plan,
+                guest_state(state, self.task_date, ops=self.guest_ops),
+                image,
+                image_format(image, fmt),
             )
         except NeedsEvidence:
             self.metric("target_unverified", 1)
@@ -197,7 +201,7 @@ class GuestModels(DesktopModels):
                 # The pull-based guest can publish fresh pixels only at a step boundary.
                 await self.wait_for_frame()
             raise
-        self.finished = action.op == "done" or (action.op in ROUTINE_INPUT and not plan.more)
+        self.finished = action.op == "done" or (action.op in ROUTINE_INPUT | {"drag"} and not plan.more)
         if action.op == "wait" and plan.more:
             # The app's Wait sleeps inside plan_steps. OSWorld sends a new
             # image only at step boundaries. Request an observation, no input.
@@ -205,7 +209,7 @@ class GuestModels(DesktopModels):
         return action
 
 
-def routine_input(event, frame):
+def routine_input(event, frame, *, allow_drag=False):
     """A headless guest has no human to approve review-required proposals."""
     if (
         event.get("event") != "action"
@@ -217,7 +221,7 @@ def routine_input(event, frame):
     ):
         raise Rejected("Guest input requires a current routine proposal")
     action = ACTION.validate_python(event["action"])
-    if action.op not in ROUTINE_INPUT:
+    if action.op not in ROUTINE_INPUT and not (allow_drag and action.op == "drag"):
         raise Rejected("Guest operation requires review")
     if action.op == "scroll" and not 1 <= abs(action.lines) <= SCROLL_LIMIT:
         raise Rejected("Scroll outside the guest navigation limit")

@@ -2,11 +2,53 @@
 
 import argparse
 import json
+import math
 from collections import Counter, defaultdict
+from itertools import pairwise
 from pathlib import Path
 from statistics import mean
 
 from .metrics import intervals
+
+
+def step_intervals(folder, task, mode, result):
+    """Extract only timing after grading. A missing trace never invalidates a referee score."""
+    try:
+        (path,) = folder.glob("*/*/episode_trace.jsonl")
+        if path.parent.name != task:
+            return None
+        stamps = []
+        attempts = set()
+        with path.open() as trace:
+            for line in trace:
+                row = json.loads(line)
+                attempts.add(row["attempt_id"])
+                payload = row["payload"]
+                if mode == "streaming":
+                    if row["event"] != "KernelRecord" or payload["kind"] != "ActionResolved":
+                        continue
+                    data = payload["data"]
+                    if data["status"] != "applied":
+                        continue
+                    stamp = data["finished_at"]
+                else:
+                    if row["event"] != "ActionApplied":
+                        continue
+                    stamp = payload["action_clock_position"]
+                if type(stamp) not in (float, int) or not math.isfinite(stamp) or stamp < 0:
+                    return None
+                if stamps and stamp < stamps[-1]:
+                    return None
+                stamps.append(stamp)
+        if len(attempts) != 1:
+            return None
+        if mode == "streaming":
+            outcomes = result["streaming"]["actions"]["outcomes"]
+            if len(stamps) != outcomes.get("applied", 0):
+                return None
+        return [b - a for a, b in pairwise(stamps)]
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None
 
 
 def stop_reason(policy):
@@ -61,6 +103,12 @@ def summarize(schedule, rows):
     valid = sum(map(len, scores.values()))
     passed = sum(map(sum, scores.values()))
     complete = valid == len(schedule)
+    traces = [
+        r["step_intervals_s"]
+        for r in rows
+        if r.get("step_intervals_s") is not None and r["status"] == "scored"
+    ]
+    steps = [gap for trace in traces for gap in trace]
     return {
         "planned": len(schedule),
         "attempted": len(rows),
@@ -80,6 +128,10 @@ def summarize(schedule, rows):
         else None,
         "success_per_planned": passed / len(schedule),
         "dispatch_interval_ms": intervals(gaps),
+        "time_per_step_s": mean(steps) if steps and len(traces) == len(schedule) else None,
+        "step_intervals": len(steps),
+        "timed_episodes": len(traces),
+        "episodes_with_steps": sum(bool(t) for t in traces),
         "per_task": {t: mean(scores[t]) if len(scores[t]) == n else None for t, n in tasks.items()},
     }
 
@@ -154,9 +206,27 @@ def report(folder):
         "local_controller" if meta.get("live", meta["card"]["name"] == "Doppio") else "observer"
     )
     result["official_time_per_step_s"] = None
+    result["rounds"] = {
+        str(i): summarize(
+            [item for item in schedule if item[1] == i], [r for r in rows if r["attempt"] == i]
+        )
+        for i in sorted({i for _, i in schedule})
+    }
+    result["inputs"] = {
+        name: sum(r.get("policy", {}).get("counts", {}).get(name, 0) for r in rows)
+        for name in (
+            "input_sent",
+            "receipt_ms",
+            "input_refused",
+            "input_not_applied",
+            "stale_or_revoked",
+            "repeated_input",
+        )
+    }
+    result["unmapped_inputs"] = sorted({op for r in rows for op in r.get("unmapped_inputs", [])})
     if result["scope"] == "observer":
-        for table in (result, *result["groups"].values()):
-            for key in ("pass_at_1", "pass_cubed", "success_per_planned", "per_task"):
+        for table in (result, *result["groups"].values(), *result["rounds"].values()):
+            for key in ("pass_at_1", "pass_cubed", "success_per_planned", "per_task", "time_per_step_s"):
                 table.pop(key)
     result["diagnostics"] = [diagnose(row) for row in rows if row["score"] != 1]
     return result

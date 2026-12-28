@@ -29,19 +29,42 @@ def screen(packet, profile):
     return image
 
 
+BUTTONS = {"left": "click", "right": "right_click", "double": "double_click"}
+INPUT_TYPES = frozenset(BUTTONS.values()) | {"drag", "scroll", "key", "type"}
+
+
+def guest_ops(offered):
+    # Keep the controller's local wait and terminal operations. Tide owns the clock and end.
+    inputs = INPUT_TYPES.intersection(offered)
+    ops = set(inputs) & {"drag", "scroll", "key", "type"}
+    if inputs.intersection(BUTTONS.values()):
+        ops.add("click")
+    return ops | {"wait", "ask", "done", "fail"}
+
+
+def pixel(point, geo):
+    w, h = geo["image_size"]
+    sw, sh = geo["screen_size"]
+    x0, y0, x1, y1 = geo["capture_bbox_screen"]
+    # Match Tide's FrameGeometry mapping of screenshot pixels.
+    x = round(x0 + round(point.x * (w - 1)) * (x1 - x0) / w)
+    y = round(y0 + round(point.y * (h - 1)) * (y1 - y0) / h)
+    return min(x, sw - 1), min(y, sh - 1)
+
+
 def translate(action, geo):
     kind = action.op
-    params = {}
-    if kind in ("click", "scroll"):
-        w, h = geo["image_size"]
-        sw, sh = geo["screen_size"]
-        x0, y0, x1, y1 = geo["capture_bbox_screen"]
-        # Match Tide's FrameGeometry mapping of screenshot pixels.
-        x = round(x0 + round(action.x * (w - 1)) * (x1 - x0) / w)
-        y = round(y0 + round(action.y * (h - 1)) * (y1 - y0) / h)
-        params = {"x": min(x, sw - 1), "y": min(y, sh - 1)}
+    if kind == "drag":
+        x1, y1 = pixel(action, geo)
+        x2, y2 = pixel(action.end, geo)
+        if (x1, y1) == (x2, y2):
+            raise Rejected("Empty guest drag")
+        params = dict(x1=x1, y1=y1, x2=x2, y2=y2)
+    elif kind in ("click", "scroll"):
+        x, y = pixel(action, geo)
+        params = {"x": x, "y": y}
         if kind == "click":
-            kind = {"left": "click", "right": "right_click", "double": "double_click"}.get(action.button)
+            kind = BUTTONS.get(action.button)
             if not kind:
                 raise Rejected("Unsupported guest button")
         else:
@@ -148,7 +171,9 @@ class Controller(GuestSession):
         ):
             self.trace.record("stale_or_revoked")
             raise Rejected("Proposal no longer dispatchable")
-        action = translate(routine_input(event, frame), self.geometry)
+        action = translate(
+            routine_input(event, frame, allow_drag="drag" in self.models.guest_ops), self.geometry
+        )
         self.turn_sent = self.session.turn
         self.pending = event["id"]
         self.used.add(self.pending)

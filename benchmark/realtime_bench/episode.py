@@ -9,7 +9,7 @@ from benchmark.agent import GuestModels
 from benchmark.interruption import metered
 from doppio.models import Rejected
 
-from .adapter import Controller, screen
+from .adapter import INPUT_TYPES, Controller, guest_ops, screen
 from .environment import ProtocolError
 from .metrics import Trace
 
@@ -227,6 +227,9 @@ async def play(endpoint, cfg, mode, profile, record):
         or "max_cost_usd" in sheet
     ):
         raise ProtocolError("Unexpected rules")
+    offered = set(sheet["action_types"])
+    record["mapped_inputs"] = sorted(offered & INPUT_TYPES)
+    record["unmapped_inputs"] = sorted(offered - INPUT_TYPES - {"wait"})
     limit = sheet["time_limit_s"]
     record["time_limit_s"] = limit
     record["input_fps"] = sheet.get("input_fps")
@@ -237,6 +240,7 @@ async def play(endpoint, cfg, mode, profile, record):
         if cfg:
             stack.enter_context(metered(trace.calls))
             models = await stack.enter_async_context(GuestModels(cfg, trace.record))
+            models.guest_ops = guest_ops(offered)
             c = Controller(models, profile, trace)
             c.instructions += f" The guest has a {limit:g} second wall-clock limit."
             if sheet.get("keys"):
