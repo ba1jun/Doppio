@@ -5,7 +5,7 @@ import json
 import os
 import re
 import signal
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import aiohttp
@@ -98,6 +98,23 @@ def guest_env(env):
     return child
 
 
+async def stop_group(proc, grace_s=60):
+    # start_new_session makes the leader's PID the group ID. Its exit does
+    # not imply that descendants have closed their copies of the output pipe.
+    pgid = proc.pid
+    try:
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                proc.send_signal(signal.SIGINT)
+            await asyncio.wait_for(proc.communicate(), grace_s)
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(pgid, signal.SIGKILL)
+        # Drain the pipe as well as reaping the leader. A full, paused
+        # StreamReader can otherwise keep wait() blocked even after SIGKILL.
+        await asyncio.wait_for(proc.communicate(), 5)
+
+
 @asynccontextmanager
 async def serve(env: Path, card: Path, task: str, mode: str, record: dict):
     # Tide reserves and tears down its own lane. Its relay omits the Interface line from logs.
@@ -138,12 +155,4 @@ async def serve(env: Path, card: Path, task: str, mode: str, record: dict):
             await proc.communicate()
         record["exit_code"] = proc.returncode
     finally:
-        if proc.returncode is None:
-            proc.send_signal(signal.SIGINT)
-            try:
-                await asyncio.wait_for(proc.communicate(), 60)
-            except TimeoutError:
-                if proc.returncode is None:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
-                raise
+        await stop_group(proc)

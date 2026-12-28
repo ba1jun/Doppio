@@ -5,17 +5,18 @@ import base64
 import hashlib
 import io
 import json
+import signal
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import yaml
 from PIL import Image
 
 from benchmark.agent import ACTION, GuestModels, guest_state, routine_input
 from benchmark.realtime_bench.adapter import Controller, guest_ops, screen, translate
-from benchmark.realtime_bench.environment import Endpoint, ProtocolError
+from benchmark.realtime_bench.environment import Endpoint, ProtocolError, stop_group
 from benchmark.realtime_bench.episode import Episode, cancel, play
 from benchmark.realtime_bench.metrics import Trace
 from benchmark.realtime_bench.report import diagnose, report, step_intervals, summarize
@@ -102,6 +103,52 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ProtocolError):
             self.c.settle(applied(aid))
         self.ep.call.assert_awaited_once()
+
+    async def test_overlapping_look_cannot_verify_an_immediate_receipt(self):
+        job, event = await self.propose()
+        self.c.events.put_nowait(event)
+        acting = asyncio.Event()
+        captured = asyncio.Event()
+        next_look = asyncio.Event()
+        allow_change = asyncio.Event()
+
+        async def respond(path, body):
+            if path == "act":
+                acting.set()
+                await captured.wait()
+                return applied(event["id"])
+            if body["newer_than"] == "frame-1":
+                await acting.wait()
+                captured.set()
+                return frame(2)
+            if body["newer_than"] == "frame-2":
+                next_look.set()
+                await allow_change.wait()
+                return frame(3)
+            await job
+            return dict(kind="ended", cause="task")
+
+        self.ep.call.side_effect = respond
+        with patch.object(self.c, "start"):
+            async with asyncio.TaskGroup() as group:
+                run = group.create_task(self.game.run())
+                await asyncio.wait_for(next_look.wait(), 2)
+                self.assertEqual(self.trace.counts["receipt_ms"], 1)
+                self.assertFalse(job.done())
+                allow_change.set()
+                self.assertEqual((await asyncio.wait_for(job, 2)).seq, 3)
+                self.assertEqual(await asyncio.wait_for(run, 2), "task")
+
+    async def test_frame_bundled_with_receipt_is_not_reaction_evidence(self):
+        job, event = await self.propose()
+        self.ep.call.return_value = dict(kind="received", action_id=event["id"])
+        await self.game.submit(event)
+        await self.game.receive(dict(frame(2), results=[applied(event["id"])]))
+        await self.game.receive(dict(frame(2), frame_id="repeat", captured_at={"seconds": 2.5}))
+        await asyncio.sleep(0)
+        self.assertFalse(job.done())
+        await self.game.receive(frame(3))
+        self.assertEqual((await asyncio.wait_for(job, 2)).seq, 4)
 
     async def test_reviewed_click_uses_the_latest_observation_once(self):
         await self.game.receive(frame(2))
@@ -367,6 +414,38 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ep.client.closed)
 
 
+class CleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_group_cleanup_after_leader_exit(self):
+        proc = Mock(pid=42, returncode=0, communicate=AsyncMock())
+        with patch("benchmark.realtime_bench.environment.os.killpg") as kill:
+            await stop_group(proc)
+        kill.assert_called_once_with(42, signal.SIGKILL)
+        proc.send_signal.assert_not_called()
+        proc.communicate.assert_awaited_once()
+
+    async def test_leader_exits_but_inherited_pipe_stays_open(self):
+        proc = Mock(pid=42, returncode=None, communicate=AsyncMock())
+
+        async def drain():
+            if proc.returncode is None:
+                proc.returncode = 0
+                await asyncio.Future()
+
+        proc.communicate.side_effect = drain
+        with patch("benchmark.realtime_bench.environment.os.killpg") as kill:
+            with self.assertRaises(TimeoutError):
+                await stop_group(proc, grace_s=0.05)
+        proc.send_signal.assert_called_once_with(signal.SIGINT)
+        kill.assert_called_once_with(42, signal.SIGKILL)
+        self.assertEqual(proc.communicate.await_count, 2)
+
+    async def test_already_removed_group_is_harmless(self):
+        proc = Mock(pid=42, returncode=0, communicate=AsyncMock())
+        with patch("benchmark.realtime_bench.environment.os.killpg", side_effect=ProcessLookupError):
+            await stop_group(proc)
+        proc.communicate.assert_awaited_once()
+
+
 class ProtocolTests(unittest.TestCase):
     def test_capture_region_and_buttons(self):
         self.assertEqual(
@@ -403,6 +482,18 @@ class ProtocolTests(unittest.TestCase):
             p[key].update({"sha256": "bad"} if key == "screenshot" else {"image_size": [20, 25]})
             with self.assertRaises(ProtocolError):
                 screen(p, "native")
+
+    def test_receipt_timing_excludes_delayed_publication(self):
+        trace = Trace()
+        trace.start = 10
+        with patch("benchmark.realtime_bench.metrics.time") as clock:
+            clock.monotonic.return_value = 11
+            trace.record("first_view")
+            clock.monotonic.return_value = 15
+            trace.receipt(12, 12.5)
+            summary = trace.summary("idle")
+        self.assertEqual(summary["first_view_to_receipt_ms"], 1500)
+        self.assertEqual(summary["timings"]["receipt_ms"]["mean"], 500)
 
     def test_timing_and_usage_never_include_content(self):
         trace = Trace()

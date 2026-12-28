@@ -61,12 +61,14 @@ class Episode:
         self.trace.record("look_ms", (time.monotonic() - t) * 1000)
         return packet
 
-    async def receive(self, packet):
+    async def receive(self, packet, *, settled=None):
         self.ack = None
         if packet["kind"] == "ended":
             if self.packet is None:
                 raise ProtocolError("Episode ended before the first observation")
             self.end = packet["cause"]
+            if settled:
+                self.controller.settle(settled[0], received_at=settled[1])
             return
         if packet["kind"] == "turn_settled" and not self.streaming:
             self.ack = packet["decision"]["decision_id"]
@@ -85,18 +87,28 @@ class Episode:
         if self.stopped:
             return
         c = self.controller
-        for result in packet.get("results", []):
-            c.settle(result)
+        # Tide has no input timestamp on the capture clock. Publish pixels from
+        # this look before its receipts so only a later change can verify input.
+        received = time.monotonic()
+        c.observe_frame(packet)
+        results = packet.get("results", [])
+        if settled:
+            if results:
+                raise ProtocolError("Conflicting streaming receipts")
+            result, received = settled
+            results = [result]
+        for result in results:
+            c.settle(result, received_at=received)
             if c.stop:
                 await self.stop(c.stop)
                 return
         if packet.get("user_messages"):
             self.idle = None
-        c.observe(packet, self.sheet["goal"])
+        c.listen(packet, self.sheet["goal"])
         if c.revoked():
             await self.stop("revoked")
 
-    async def submit(self, event=None):
+    async def submit(self, event=None, *, look_pending=False):
         c = self.controller
         frame = self.packet
         if event is not None:
@@ -158,6 +170,10 @@ class Episode:
                 return
             if kind != "settled":
                 raise ProtocolError("Unknown streaming receipt")
+            if look_pending and response["execution"]["status"] == "applied":
+                # A concurrent look can finish before this act. Consume that
+                # packet before exposing the receipt to the desktop controller.
+                return response, time.monotonic()
             result = response
         else:
             if kind != "turn_settled":
@@ -203,7 +219,10 @@ class Episode:
                     read = None
                 if event in ready:
                     if not self.end and not self.stopped:
-                        await self.submit(event.result())
+                        settled = await self.submit(event.result(), look_pending=read is not None)
+                        if settled:
+                            await self.receive(await read, settled=settled)
+                            read = None
                     event = None
             return self.end
         finally:

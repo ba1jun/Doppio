@@ -119,7 +119,7 @@ class Controller(GuestSession):
             effort=self.effort,
         )
 
-    def observe(self, packet, goal):
+    def observe_frame(self, packet):
         stamp = packet["captured_at"]["seconds"]
         if not math.isfinite(stamp) or (self.capture is not None and stamp < self.capture):
             raise ProtocolError("Out-of-order frame")
@@ -145,6 +145,8 @@ class Controller(GuestSession):
             self.seq += 1
             self.accept("frame", app="Ubuntu", window="guest", seq=self.seq, image=image)
             self.observed.set()
+
+    def listen(self, packet, goal):
         if not self.request:
             self.request = goal
             self.accept("say", text=goal)
@@ -187,7 +189,7 @@ class Controller(GuestSession):
             or not self.session.active
         )
 
-    def settle(self, result):
+    def settle(self, result, *, received_at=None):
         if not self.pending or self.pending != result.get("action_id") or self.revoked():
             raise ProtocolError("Unmatched receipt")
         if result["execution"]["status"] != "applied":
@@ -195,6 +197,7 @@ class Controller(GuestSession):
             self.pending = None
             self.stop = "not_applied"
             return
-        self.trace.record("receipt_ms", (time.monotonic() - self.sent_at) * 1000)
+        received = time.monotonic() if received_at is None else received_at
+        self.trace.receipt(self.sent_at, received)
         self.accept("receipt", id=self.pending, result="ok")
         self.pending = None

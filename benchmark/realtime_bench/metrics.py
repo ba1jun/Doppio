@@ -15,6 +15,7 @@ class Trace:
         self.events = []
         self.counts = Counter()
         self.actions = []
+        self.receipts = []
         self.previous = None
 
     def elapsed(self):
@@ -31,6 +32,11 @@ class Trace:
         self.actions.append(self.elapsed())
         self.record("input_sent")
 
+    def receipt(self, sent, received):
+        # Receipt delivery can be delayed until an overlapping look is consumed.
+        self.receipts.append(round((received - self.start) * 1000, 3))
+        self.record("receipt_ms", (received - sent) * 1000)
+
     def summary(self, stop):
         gaps = [b - a for a, b in zip(self.actions, self.actions[1:], strict=False)]
         first_view = next((t for t, name, _ in self.events if name == "first_view"), None)
@@ -38,10 +44,9 @@ class Trace:
         def after_view(stamps):
             return round(stamps[0] - first_view, 3) if first_view is not None and stamps else None
 
-        receipts = [t for t, name, _ in self.events if name == "receipt_ms"]
         return {
             "first_view_to_dispatch_ms": after_view(self.actions),
-            "first_view_to_receipt_ms": after_view(receipts),
+            "first_view_to_receipt_ms": after_view(self.receipts),
             "model_failures": dict(
                 Counter(
                     c["failure"]
