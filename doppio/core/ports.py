@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from typing import Protocol
 
-from ..domain.actions import Action, Approval, Overlay, Plan, WaitCondition
+from ..domain.actions import Action, ActionSequence, Approval, Overlay, Plan, WaitCondition
 from ..domain.context import DispatchTiming, Frame
 from ..domain.decisions import UnconfirmedInsertion
 from ..domain.events import WindowEntry
@@ -19,6 +19,14 @@ class Decisions(Protocol):
     async def ask(
         self, state: dict, questions: dict, image: str = "", fmt: str = "jpg"
     ) -> dict[str, str]: ...
+
+
+class ComputerUse(Protocol):
+    async def sequence(
+        self, state: dict, image: str, emit: Callable[[Action], None], *, effort: str | None = None
+    ) -> ActionSequence: ...
+
+    async def outcome(self, state: dict, question: dict, image: str) -> str: ...
 
 
 class Reasoning(Protocol):
@@ -79,6 +87,7 @@ class Desktop(Protocol):
         budget: float = 0.45,
         *,
         route_only: bool = False,
+        web_document: bool = False,
         after_buttons: set[str] | None = None,
         quiet: float = 0,
     ) -> None: ...
@@ -89,6 +98,8 @@ class Desktop(Protocol):
         *,
         routine: bool = False,
         approval: Approval | None = None,
+        document: bool = False,
+        continue_from: str | None = None,
     ) -> str: ...
     async def wait_until(self, before: Frame, condition: WaitCondition, ms: int) -> bool: ...
     async def next_frame(self, after: int, window: str | None = None) -> Frame: ...
@@ -113,7 +124,7 @@ class Presenter(Protocol):
     def listening(self) -> bool: ...
     def check_current(self) -> None: ...
     def overlay(self, action: Overlay) -> None: ...
-    def reply(self, text: str, *, spoken: bool) -> None: ...
+    def reply(self, text: str, *, spoken: bool, read_window: str | None = None) -> None: ...
     def emit(self, event: str, **fields) -> None: ...
     def shutdown(self, forget: bool = True) -> None: ...
 
