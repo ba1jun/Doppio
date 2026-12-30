@@ -956,7 +956,8 @@ import SwiftUI
         }
         try await capture.select(key: key, present: present, from: origin) {
           self.active && self.epoch == session && self.turn == request && !self.hold
-            && self.awaitingTakeover == nil && !Task.isCancelled && (!present || self.mayPresent)
+            && !self.outputHeld && self.awaitingTakeover == nil && !Task.isCancelled
+            && (!present || self.mayPresent)
         }
         if !Task.isCancelled {
           frameReady = false
