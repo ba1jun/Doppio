@@ -76,6 +76,36 @@ final class ClientSessionTests: XCTestCase {
     XCTAssertEqual(audio.blocks, 1)
   }
 
+  @MainActor func testTypedHoldBlocksLatePlaybackUntilRelease() {
+    let audio = TestPlayback()
+    let model = Companion(
+      defaults: UserDefaults(suiteName: UUID().uuidString)!,
+      readDesktopAccess: { DesktopAccess(accessibility: true, screenRecording: true) },
+      capture: IsolatedCapture(), activity: IsolatedActivity(), audio: audio)
+    model.bindSession()
+    model.ready = true
+    model.keepFocus = true
+    model.voice = true
+    model.start()
+    defer { model.stop() }
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.draft = "Acknowledgement"
+    model.submit()
+    let pcm: Message = ["event": "pcm", "epoch": 1, "turn": 1, "pcm": "AAA="]
+    model.receive(pcm)
+    model.receive([
+      "event": "status", "epoch": 1, "turn": 1, "message": "Thinking…", "playback": "hold",
+      "submission": 1,
+    ])
+    model.receive(pcm)
+    XCTAssertEqual(audio.blocks, 0)
+    model.receive([
+      "event": "status", "epoch": 1, "turn": 1, "message": "Thinking…", "playback": "resume",
+    ])
+    model.receive(pcm)
+    XCTAssertEqual(audio.blocks, 1)
+  }
+
   @MainActor private func listeningSession() -> Companion {
     let model = Companion()
     model.active = true
