@@ -49,7 +49,7 @@ final class ClientSessionTests: XCTestCase {
     defer { model.stop() }
     model.draft = "下一页"
     model.submit()
-    model.receive(["event": "invalidate", "epoch": 1, "turn": 1])
+    model.receive(["event": "invalidate", "epoch": 1, "turn": 1, "submission": 1])
     model.receive([
       "event": "status", "message": "Thinking…", "epoch": 1, "turn": 1, "progress_voice": true,
     ])
