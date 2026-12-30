@@ -118,6 +118,7 @@ import SwiftUI
   private let activity: ActivityMonitoring
   private var budget: Timer?
   private var hold = false
+  private var outputHeld = false
   private var nextSubmission = 0
   private var typed: (id: Int, text: String, acknowledged: Bool)?
   private var frameReady = false
@@ -187,7 +188,7 @@ import SwiftUI
       self?.presentConfirmation(proposal)
     }
     gate.permitted = { [weak self] in
-      guard let self, self.active, self.control, self.share, !self.hold,
+      guard let self, self.active, self.control, self.share, !self.hold, !self.outputHeld,
         self.awaitingTakeover == nil
       else { return false }
       return self.activity.available
@@ -852,6 +853,8 @@ import SwiftUI
     approvedAt = nil
     committedAt = nil
     active = false
+    typed = nil
+    outputHeld = false
     request = nil
     independentAudio = false
     paused = !stop
@@ -1039,6 +1042,7 @@ import SwiftUI
       committedAt = nil
       performing = false
       hold = typed != nil
+      outputHeld = false
       gate.revoke(keepLease: true)
       let wasPlaying = playbackLevel != nil
       let start = uptime
@@ -1063,6 +1067,7 @@ import SwiftUI
       hold = false
     }
     guard version == turn, !hold, awaitingTakeover == nil else { return }
+    if outputHeld && (event == .action || event == .targetWindow || event == .pcm) { return }
     switch event {
     case .release:
       turnTiming = TurnTiming()
@@ -1087,10 +1092,13 @@ import SwiftUI
       }
       switch msg["playback"] as? String {
       case "hold":
+        outputHeld = true
         audio.setPlaybackHeld(true)
       case "resume":
+        outputHeld = false
         audio.setPlaybackHeld(false)
       case "discard":
+        outputHeld = false
         turnTiming = TurnTiming()
         audio.silence()
       default:
