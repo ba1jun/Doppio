@@ -217,3 +217,11 @@ The [job registry](../doppio/services/jobs.py) holds strong references to retiri
 - To add a host, implement the [pipe protocol](protocol.md), sensor ownership, protected-input handling, foreground validation, independent stop and a single trusted writer. Keep guest benchmark input isolated from the desktop.
 
 Use `make test-core` for offline transport and controller checks, `make test-mac` for the native client, and `make live` and `make live-mac` for opt-in model checks. The [backend regressions](../tests/test_backend.py) cover lifecycle and trust boundaries. [Deployment](deployment.md) includes the packaging process.
+
+### Pausing a desktop task and returning control
+
+The native continuous controller can keep one paused task in the current session. An explicit temporary pause during a selective hold cancels the job and audio. A manual takeover can also park a bound task when no operation is awaiting evidence. Local cancellation and session shutdown discard the resume target. No background scheduler resumes a task.
+
+A committed follow-up goes through a separate [handback decision](../doppio/core/workflows/handback.py). An explicit return of control keeps the original task ID, starts a new turn and waits for another foreground observation. A heartbeat can confirm continuity but cannot prove that an operation succeeded. The original editor focus or a matching field in a complete form scan must still be available. The controller refuses a changed surface, truncated goal or step history, ambiguous progress or uncertain delivery. It never retains a plan or approval for reuse.
+
+Progress review can end a task without input. Otherwise a new plan is limited to the bound document or verified empty form fields. Each proposed step requires an independent check against the current image and the remaining goal before normal host review. The Mac still checks literals against the current committed request. An earlier request grants no exception. Checks can send bounded task details, the shared foreground image and current controls to the configured models. Local continuity identifiers are never exported in task summaries. No paused state is saved to disk.

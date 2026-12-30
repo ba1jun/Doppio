@@ -14,10 +14,12 @@ from ..core.ports import ComputerUse, Policy, Voice
 from ..core.workflows.computer import Batch, speculate
 from ..core.workflows.context import Work
 from ..core.workflows.feedback import status
+from ..core.workflows.handback import assess, paused_intent
 from ..domain import events
 from ..domain.actions import Overlay
 from ..domain.context import Conversation, Frame, Settings, WindowSubject
-from ..domain.decisions import LocalAudioError, Rejected, Uncertain
+from ..domain.decisions import LocalAudioError, MissingTarget, Rejected, Uncertain
+from ..domain.tasks import Task
 from .intent import Candidate, IntentCache
 from .jobs import Jobs
 from .observation import ObservationPolicy
@@ -55,6 +57,7 @@ class InputHold:
     speaking: bool
     deadline: asyncio.TimerHandle
     started: float
+    can_pause: bool = False
     source: str = "speech"
     submission: int | None = None
     workspace_changed: bool = False
@@ -269,6 +272,7 @@ class SessionController:
                 asyncio.get_running_loop().call_later(SPEECH_HOLD_SECONDS, self._expire_hold),
                 time.monotonic(),
                 source=source,
+                can_pause=bool(self.state.tasks.active and self.state.tasks.active.surface),
                 submission=submission,
             )
             return True
@@ -318,7 +322,12 @@ class SessionController:
         hold.predicted_at = time.monotonic()
         hold.vote = self.scheduler.speculate(
             interruption(
-                self.models, hold.text, hold.memory, working=hold.working, speaking=hold.speaking
+                self.models,
+                hold.text,
+                hold.memory,
+                working=hold.working,
+                speaking=hold.speaking,
+                can_pause=hold.can_pause,
             )
         )
         hold.intent = self.intents.preview(hold.text)
@@ -382,11 +391,28 @@ class SessionController:
                 working=hold.working,
                 speaking=hold.speaking,
                 source=hold.source,
+                can_pause=hold.can_pause,
             )
         if hold is not self._hold or asyncio.current_task() is not self.jobs.get("interruption"):
             return
         self.record(hold.source + "_decision_ms", (time.monotonic() - started) * 1000)
         self.record(hold.source + "_" + choice, 1)
+        if choice == "cancel":
+            self.state.tasks.end(self.turn, "cancelled", uncertain=self.desktop.awaiting_evidence)
+            self.revoke()
+            self.state.insertion = self.state.selection = self.state.screen_answer = None
+            self.state.memory = self.state.delegation = ""
+            self.state.task_window = self.state.subject = None
+            self.emit("release")
+            self.emit("idle")
+            return
+        if choice == "pause":
+            paused = self._pause_task()
+            self.revoke()
+            if paused:
+                self.emit("status", message="Task paused")
+            self.emit("idle")
+            return
         if choice == "interrupt":
             if hold.intent and not hold.workspace_changed and not hold.changed.is_set():
                 self.intents.adopt(hold.intent)
@@ -412,6 +438,14 @@ class SessionController:
         self.emit("status", message="Thinking…", playback="discard" if choice == "mute" else "resume")
         if "work" not in self.jobs:
             self.emit("idle")
+
+    def _pause_task(self) -> bool:
+        if self.state.tasks.pause(self.turn, uncertain=self.desktop.awaiting_evidence):
+            self.state.insertion = self.state.selection = self.state.screen_answer = None
+            self.state.delegation = self.state.memory = ""
+            self.state.task_window = self.state.subject = None
+            return True
+        return False
 
     def _interrupt_active(self) -> None:
         self._mark_interrupted()
@@ -527,6 +561,8 @@ class SessionController:
                 self.state.insertion = None
                 self.record("takeover", 1)
                 self.intents.cancel()
+                if not self.desktop.awaiting_evidence:
+                    self._pause_task()
                 if "work" in self.jobs or self.desktop.awaiting_evidence:
                     self.state.interrupt(self.turn, awaiting_evidence=self.desktop.awaiting_evidence)
                 # A physical input ends the delegation. Preserve an in-progress
@@ -720,9 +756,69 @@ class SessionController:
             computer=self.computer,
         )
 
+    async def _resume_task(self, work: Work, task: Task, source: str) -> None:
+        tasks = self.state.tasks
+        origin = self.frame
+        if not origin or task.uncertain or not task.resumable or self.state.clarification:
+            raise MissingTarget("Cannot verify the remaining work. Task stays paused.")
+        await self.desktop.next_frame(origin.seq, origin.window)
+        await self.desktop.visible_controls()
+        self.check_current()
+        frame = self.frame
+        if not frame or not task.matches(frame):
+            raise MissingTarget("The original document is unavailable. Task stays paused.")
+        result = await assess(work, task, frame)
+        if result not in {"done", "remaining"} or tasks.paused is not task:
+            raise MissingTarget("Cannot verify progress. Task stays paused.")
+        turn = self.turn
+        tasks.resume(task, turn)
+        if result == "done":
+            tasks.end(turn, "done")
+            self.emit("status", message="Task already complete")
+            return
+        # Start a fresh plan without old routes, speculative batches or field proofs.
+        self.state.selection = self.state.insertion = self.state.screen_answer = None
+        self.state.memory = self.state.delegation = ""
+        self.state.remember_window(frame, self.desktop.windows)
+        try:
+            await execute(work, task.request, source, "command")
+        finally:
+            if tasks.active is task and task.turn == turn:
+                span = (
+                    self.state.spans[-1]
+                    if self.state.spans and self.state.spans[-1]["turn"] == turn
+                    else {}
+                )
+                if span.get("outcome") == "done":
+                    tasks.end(turn, "done")
+                elif self.state.clarification:
+                    tasks.end(turn, "awaiting_details")
+                else:
+                    tasks.pause(turn, uncertain=bool(span.get("unconfirmed_operation")))
+
     async def run(self, text: str, source: str) -> None:
         self.check_current()
         work = self._work()
+        if source in {"typed", "speech"} and (paused := self.state.tasks.paused):
+            self._undispatched = None
+            choice = await paused_intent(work, paused, text)
+            self.check_current()
+            if self.state.tasks.paused is not paused:
+                return
+            if choice == "resume":
+                await self._resume_task(work, paused, source)
+                return
+            if choice == "cancel":
+                self.state.tasks.cancel_paused()
+                self.emit("release")
+                return
+            if choice == "stop":
+                self.emit("pause", message="Stopped")
+                self.shutdown()
+                return
+            if choice != "new":
+                self.emit("status", message="Task paused")
+                return
         async with speculate(work, text, source) as candidate:
             await self._route(work, text, source, candidate)
 
@@ -874,6 +970,7 @@ class SessionController:
                 or "tts" in self.jobs
                 or self._hold is not None
                 or self.microphone.busy
+                or self.state.tasks.paused is not None
                 or self.state.clarification is not None
             )
             if (

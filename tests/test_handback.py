@@ -1,0 +1,250 @@
+"""Session-local task pause, manual edits and independently reviewed handback."""
+
+import asyncio
+import unittest
+from unittest.mock import AsyncMock, Mock
+
+from doppio.domain.actions import ActionSequence
+from doppio.runtime import NativeSession
+from tests.test_backend import config
+
+WINDOW = "1" * 16
+FIRST = "2" * 16
+LAST = "3" * 16
+
+
+class HandbackTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.model = AsyncMock()
+        self.model.config = config()
+        self.model.metric = Mock()
+        self.model.ask.side_effect = self.vote
+        self.model.sequence.side_effect = self.plan
+        self.model.outcome.return_value = "done"
+        self.events = []
+        self.s = NativeSession(self.model, self.events.append)
+        self.addAsyncCleanup(self.s.close)
+        self.send("control", mode="start", control=True, continuous=True, apps=["textedit"])
+        self.frame(1)
+        self.ready = asyncio.Event()
+        self.task_choice = "resume"
+        self.check = "remaining"
+        self.next_field = LAST
+
+    def send(self, event, **fields):
+        self.s.accept(dict(epoch=1, event=event, **fields))
+
+    def frame(self, seq, *, fields=(FIRST, LAST), window=WINDOW, editor=None):
+        self.send(
+            "frame",
+            seq=seq,
+            app="Writer",
+            window=window,
+            target=window,
+            image="frame" + str(seq),
+            windows=[dict(key=window, front=True, name="Writer")],
+        )
+        self.send(
+            "controls",
+            seq=seq,
+            window=window,
+            document_focus=editor,
+            items=[dict(id=editor, label="Body", role="AXFocusedField")]
+            if editor
+            else [
+                dict(id=k, label="First" if k == FIRST else "Last", role="AXEmptyField") for k in fields
+            ],
+        )
+
+    async def vote(self, state, questions, *args):
+        if "interruption" in questions:
+            self.assertIn("pause", questions["interruption"]["criteria"])
+            return {"interruption": "pause"}
+        if "handback" in questions:
+            return {"handback": self.task_choice}
+        if "handback_check" in questions:
+            return {"handback_check": "needed" if "proposed_step" in state else self.check}
+        defaults = dict(
+            intent="command",
+            routing="general",
+            window="w0",
+            visibility="inspect",
+            document="plan",
+            direct_target="plan",
+            direct_scope="other",
+        )
+        return {k: defaults.get(k, next(iter(v["criteria"]))) for k, v in questions.items()}
+
+    async def plan(self, state, image, publish, **kw):
+        if not state.get("resuming"):
+            self.ready.set()
+            await asyncio.Event().wait()
+        self.assertEqual(state["session_memory"]["tasks"]["current"]["id"], self.key)
+        self.assertEqual(state["current_request"], "Enter the names")
+        plan = ActionSequence.model_validate(
+            {"actions": [{"op": "fill", "fields": [{"id": self.next_field, "text": "Example"}]}]}
+        )
+        publish(plan.actions[0])
+        return plan
+
+    def actions(self):
+        return [e for e in self.events if e["event"] == "action"]
+
+    async def until(self, check):
+        async with asyncio.timeout(1):
+            while True:
+                if check():
+                    return
+                await asyncio.sleep(0)
+
+    async def pause(self, *, speech=False, takeover=False):
+        self.send("say", text="Enter the names")
+        await self.until(self.ready.is_set)
+        self.key = self.s.state.tasks.active.key
+        if takeover:
+            self.send("takeover", serial=1)
+        elif speech:
+            self.s.heard("start", "")
+            self.s.heard("final", "Pause this task")
+        else:
+            self.send("say", text="Pause this task", submission=2)
+        await self.until(lambda: self.s.state.tasks.paused is not None)
+        self.assertIsNone(self.s.state.tasks.active)
+        self.assertFalse(self.actions())
+
+    async def resume(self, seq=2, **kw):
+        self.send("say", text="Continue")
+        await asyncio.sleep(0)
+        self.frame(seq, **kw)
+        await self.until(lambda: self.actions() or "work" not in self.s.jobs)
+
+    async def test_skip_field_completed_by_hand_and_replan_only_the_remaining_field(self):
+        await self.pause()
+        await self.resume(fields=(LAST,))
+        self.assertEqual(len(self.actions()), 1, self.events)
+        action = self.actions()[0]
+        self.assertEqual([f["id"] for f in action["action"]["fields"]], [LAST])
+        self.send(
+            "receipt", id=action["id"], result="ok", info="Verified filled text. Nothing submitted."
+        )
+        self.frame(3, fields=())
+        await self.until(lambda: "work" not in self.s.jobs)
+        task = self.s.state.tasks.recent[0]
+        self.assertEqual((task.key, task.result), (self.key, "done"))
+        self.assertFalse(task.fields)
+        self.assertIsNone(self.s.state.tasks.paused)
+
+    async def test_spoken_pause_then_already_done(self):
+        await self.pause(speech=True)
+        self.check = "done"
+        await self.resume()
+        self.assertFalse(self.actions())
+        self.assertEqual(self.s.state.tasks.recent[0].result, "done")
+        self.assertEqual(self.model.sequence.await_count, 1)
+
+    async def test_takeover_and_ambiguous_handback_do_not_resume(self):
+        await self.pause(takeover=True)
+        self.task_choice = "hold"
+        await self.resume()
+        self.assertIsNotNone(self.s.state.tasks.paused)
+        self.assertFalse(self.actions())
+        self.send("cancel")
+        self.assertIsNone(self.s.state.tasks.paused)
+
+    async def test_wrong_surface_then_return_does_not_revive_task(self):
+        await self.pause()
+        await self.resume(window="4" * 16)
+        await self.resume(seq=3)
+        self.assertFalse(self.actions())
+        self.assertIsNotNone(self.s.state.tasks.paused)
+
+    async def test_wrong_document_in_same_window(self):
+        self.frame(2, editor="5" * 16)
+        await self.pause()
+        await self.resume(seq=3, editor="6" * 16)
+        self.assertFalse(self.actions())
+        self.assertIsNotNone(self.s.state.tasks.paused)
+
+    async def test_visible_completion_cannot_replay_nonempty_field(self):
+        await self.pause()
+        self.next_field = FIRST
+        await self.resume(fields=(LAST,))
+        self.assertFalse(self.actions())
+        self.assertIsNotNone(self.s.state.tasks.paused)
+
+    async def test_uncertain_dispatch_blocks_even_explicit_resume(self):
+        await self.pause()
+        tasks = self.s.state.tasks
+        task = tasks.paused
+        tasks.resume(task, 10)
+        tasks.record({"op": "press"}, "dispatched")
+        tasks.pause(10)
+        await self.resume()
+        self.assertTrue(task.uncertain)
+        self.assertFalse(self.actions())
+        self.assertIs(task, tasks.paused)
+
+    async def test_takeover_during_review_invalidates_late_result(self):
+        await self.pause()
+        started = asyncio.Event()
+
+        async def delayed(state, questions, *args):
+            if "handback_check" in questions:
+                started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return {"handback_check": "remaining"}
+            return await self.vote(state, questions, *args)
+
+        self.model.ask.side_effect = delayed
+        self.send("say", text="Resume")
+        await asyncio.sleep(0)
+        self.frame(2)
+        await self.until(started.is_set)
+        self.send("takeover", serial=1)
+        await asyncio.sleep(0)
+        self.assertIsNotNone(self.s.state.tasks.paused)
+        self.assertFalse(self.actions())
+
+    async def test_explicit_cancel_discards_resume_target(self):
+        await self.pause()
+        self.task_choice = "cancel"
+        await self.resume()
+        self.assertIsNone(self.s.state.tasks.paused)
+        self.assertEqual(self.s.state.tasks.recent[0].result, "cancelled")
+        self.assertFalse(self.actions())
+
+    async def test_cancel_active_task_never_routes_text_into_an_edit(self):
+        self.send("say", text="Enter the names")
+        await self.until(self.ready.is_set)
+        self.model.ask.side_effect = None
+        self.model.ask.return_value = {"interruption": "cancel"}
+        self.send("say", text="Cancel this task")
+        await self.until(lambda: "interruption" not in self.s.jobs)
+        self.assertEqual(self.s.state.tasks.recent[0].result, "cancelled")
+        self.assertIsNone(self.s.state.tasks.paused)
+        self.assertFalse(self.actions())
+
+    async def test_repaint_while_verifying_manual_progress_keeps_goal_paused(self):
+        await self.pause()
+
+        async def repaint(state, questions, *args):
+            if "handback_check" in questions:
+                self.frame(3)
+            return await self.vote(state, questions, *args)
+
+        self.model.ask.side_effect = repaint
+        await self.resume()
+        self.assertIsNotNone(self.s.state.tasks.paused)
+        self.assertFalse(self.actions())
+
+    async def test_late_receipt_after_takeover_cannot_trigger_second_fill(self):
+        await self.pause()
+        await self.resume(fields=(LAST,))
+        self.send("takeover", serial=1)
+        self.send("receipt", id=self.actions()[0]["id"], result="ok")
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.actions()), 1)
+        self.assertTrue(self.s.state.tasks.recent[0].uncertain)
+        self.assertIsNone(self.s.state.tasks.paused)

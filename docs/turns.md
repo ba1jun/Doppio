@@ -83,3 +83,5 @@ On a paired headset, Doppio waits for at least three stable input callbacks acro
 macOS can invalidate a graph during startup. A single recovery is permitted on the same devices. After launch, recovery is limited to the first two seconds before any input or queued playback. A later failure pauses the companion. A callback from a previous graph cannot enqueue samples or change the new avatar. Closing the control pipe gives the service a chance to shut down its detector worker.
 
 The [device guide](hardware.md) separates local microphone and playback measurements from an opt-in human interruption check. The API checks above never open the microphone.
+
+A temporary pause of an active, bound desktop task can be distinguished from stopping the session or cancelling the task. The service stops its current job and narration and retains the goal in this session. Returning control requires an explicit request and [fresh progress checks](backend.md#pausing-a-desktop-task-and-returning-control). A pending native confirmation stays on its own path.

@@ -42,6 +42,7 @@ from .context import Work
 from .continuations import choices as continuation_choices
 from .direct_edits import remember_insertion, revision_for
 from .feedback import respond, status
+from .handback import review_remaining
 from .navigation import landing_frame, page_navigation
 from .operations import Progress, snapshot, verify
 from .windows import WindowRoute
@@ -75,6 +76,13 @@ def operations(work: Work, source: str, frame: Frame) -> set[str]:
     roles = {item["role"] for item in work.desktop.controls}
     if "AXEmptyField" in roles:
         allowed.add("fill")
+    if (task := work.state.tasks.active) and task.original_turn:
+        if not task.editor:
+            return allowed & {"fill", "ask", "fail", "done"}
+        allowed &= {"type", "select_text", "scroll", "key", "ask", "fail", "done"}
+        if "select_text" in allowed:
+            allowed.add("style_text")
+        return allowed
     if "AXInsertField" in roles:
         allowed.add("insert")
     prior = work.state.tasks.referenced
@@ -112,6 +120,8 @@ class Batch:
         state["applications"] = sorted(work.settings.applications.difference(PARENT_SERVICE))
         memory = work.state.decision_memory(frame, self.windows, planner=True)
         state["session_memory"] = memory
+        if work.state.tasks.active and work.state.tasks.active.original_turn:
+            state["resuming"] = True
         # Do not reintroduce the unfiltered legacy history or old control IDs.
         for key in (
             "recent_operations",
@@ -123,6 +133,8 @@ class Batch:
             state.pop(key, None)
         if "revise" in permitted:
             state["revisable"] = revision_for(work, frame)
+        if state.get("resuming") and not work.state.tasks.active.editor:
+            state["controls"] = work.desktop.controls
         if not image:
             state.pop("controls", None)
         # Freeze the view and history once. Later receipts belong to the consumer.
@@ -349,6 +361,9 @@ async def dispatch(
     continue_from: str | None = None,
 ):
     live = current(work, frame)
+    if (task := work.state.tasks.active) and task.original_turn:
+        await review_remaining(work, task, frame, action)
+        live = current(work, frame)
     verify(action, operations(work, source, live), work, frame)
     if isinstance(action, Open) and action.target in PARENT_SERVICE:
         raise InvalidPlan("A nested view is not a launch target.")
@@ -535,6 +550,8 @@ async def run_computer(
     original = desktop.frame
     if not original:
         raise MissingTarget("No approved surface.")
+    if (task := work.state.tasks.active) and not task.original_turn:
+        task.bind(original)
     if route and intent == "command" and not work.state.clarification:
         if route.page_intent:
             await page_navigation(work, text, route.frame, route.page_intent)
