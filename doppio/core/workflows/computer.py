@@ -403,7 +403,9 @@ async def dispatch(
         raise
     except (Rejected, TimeoutError) as error:
         if attempt is not None and work.desktop.dispatch_attempt != attempt:
-            # The host may have acted even if its receipt was lost or unrecognized.
+            # Batch cleanup can yield to takeover before the outer handler sees this failure.
+            work.ui.check_current()
+            work.state.tasks.record(data, "uncertain")
             raise UnverifiedReaction("Resumed input could not be confirmed.") from error
         raise
     work.ui.check_current()

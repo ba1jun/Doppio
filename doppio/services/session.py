@@ -398,7 +398,10 @@ class SessionController:
         self.record(hold.source + "_decision_ms", (time.monotonic() - started) * 1000)
         self.record(hold.source + "_" + choice, 1)
         if choice == "cancel":
-            self.state.tasks.end(self.turn, "cancelled", uncertain=self.desktop.awaiting_evidence)
+            self.state.tasks.cancel_turn(self.turn, uncertain=self.desktop.awaiting_evidence)
+            self.state.clarification = None
+            self.state.viewport = None
+            self.state.destination = ""
             self.revoke()
             self.state.insertion = self.state.selection = self.state.screen_answer = None
             self.state.memory = self.state.delegation = ""

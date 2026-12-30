@@ -117,6 +117,15 @@ class Tasks:
         self.active = self.referenced = None
         return True
 
+    def cancel_turn(self, turn: int, *, uncertain: bool) -> None:
+        """A held turn may have finished or returned to pause while the vote was pending."""
+        if self.paused and self.paused.turn == turn:
+            self.cancel_paused()
+        elif self.recent and self.recent[0].turn == turn and self.recent[0].result == "awaiting_details":
+            self.recent[0].result = "cancelled"
+        else:
+            self.end(turn, "cancelled", uncertain=uncertain)
+
     def cancel_paused(self) -> None:
         if task := self.paused:
             task.result = "cancelled"
@@ -165,6 +174,8 @@ class Tasks:
             if len(self.active.steps) == self.active.steps.maxlen:
                 self.active.resumable = False
             self.active.steps.append(step | {"result": result})
+            if result == "uncertain":
+                self.active.uncertain = True
 
     def end(self, turn: int, result: str, *, uncertain=False, reply=""):
         task = self.active
@@ -172,7 +183,7 @@ class Tasks:
             return
         task.unbind()
         task.result = result
-        task.uncertain = uncertain or bool(
+        task.uncertain |= uncertain or bool(
             result == "interrupted" and task.steps and task.steps[-1]["result"] == "dispatched"
         )
         if task.extends and self.referenced:

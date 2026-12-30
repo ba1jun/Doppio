@@ -244,6 +244,34 @@ class HandbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.actions())
         self.assertEqual(self.model.sequence.await_count, 2)
 
+    async def test_takeover_during_batch_cleanup_cannot_replay_missing_receipt(self):
+        await self.pause()
+        closing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def streaming(*args, **kw):
+            await self.plan(*args, **kw)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closing.set()
+                await release.wait()
+
+        self.model.sequence.side_effect = streaming
+        await self.resume(fields=(LAST,))
+        self.s.pending[self.actions()[0]["id"]].set_exception(TimeoutError())
+        await self.until(closing.is_set)
+        self.assertFalse(self.s.desktop.awaiting_evidence)
+        self.send("takeover", serial=1)
+        release.set()
+        task = self.s.state.tasks.paused
+        self.assertTrue(task.uncertain)
+        self.assertEqual(task.steps[-1]["result"], "uncertain")
+        self.events.clear()
+        await self.resume(seq=3, fields=(LAST,))
+        self.assertFalse(self.actions())
+        self.assertEqual(self.model.sequence.await_count, 2)
+
     async def test_unclassified_receipt_keeps_delivery_unknown(self):
         await self.pause()
         await self.resume(fields=(LAST,))
@@ -348,6 +376,42 @@ class HandbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.s.state.tasks.recent[0].result, "cancelled")
         self.assertIsNone(self.s.state.tasks.paused)
         self.assertFalse(self.actions())
+
+    async def test_cancel_after_planner_asks_during_hold_retires_the_question(self):
+        ask = asyncio.Event()
+        cancel = asyncio.Event()
+
+        async def question(*args, **kw):
+            self.ready.set()
+            await ask.wait()
+            return ActionSequence.model_validate(dict(actions=[dict(op="ask")], say="Which field?"))
+
+        async def delayed_vote(state, questions, *args):
+            if "interruption" in questions:
+                ask.set()
+                await cancel.wait()
+                return {"interruption": "cancel"}
+            return await self.vote(state, questions, *args)
+
+        self.model.sequence.side_effect = question
+        self.model.ask.side_effect = delayed_vote
+        self.send("say", text="Enter the names")
+        await self.until(self.ready.is_set)
+        tasks = self.s.state.tasks
+        task = tasks.active
+        self.send("say", text="Cancel this task", submission=2)
+        await self.until(lambda: "work" not in self.s.jobs)
+        self.assertIs(tasks.recent[0], task)
+        self.assertEqual(task.result, "awaiting_details")
+        self.assertIsNotNone(self.s.state.clarification)
+        cancel.set()
+        await self.until(lambda: "interruption" not in self.s.jobs)
+        self.assertIsNone(self.s.state.clarification)
+        self.assertEqual(task.result, "cancelled")
+        self.assertFalse(self.actions())
+        tasks.start(self.s.turn, "Last field", task.key, self.s.state.clarification)
+        self.assertFalse(tasks.active.extends)
+        self.assertEqual(tasks.active.request, "Last field")
 
     async def test_repaint_while_verifying_manual_progress_keeps_goal_paused(self):
         await self.pause()
