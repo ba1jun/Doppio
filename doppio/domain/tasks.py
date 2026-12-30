@@ -104,8 +104,6 @@ class Tasks:
         task = self.active
         if not task or task.turn != turn or task.surface is None:
             return False
-        if self.paused:
-            self.cancel_paused()
         task.uncertain |= uncertain or any(
             step["result"] in {"dispatched", "uncertain"} for step in task.steps
         )
@@ -113,6 +111,8 @@ class Tasks:
         if task.extends and self.referenced:
             self.recent.remove(self.referenced)
             task.extends = ""
+        if self.paused:
+            self.cancel_paused()
         self.paused = task
         self.active = self.referenced = None
         return True

@@ -761,8 +761,7 @@ class SessionController:
         origin = self.frame
         if not origin or task.uncertain or not task.resumable or self.state.clarification:
             raise MissingTarget("Cannot verify the remaining work. Task stays paused.")
-        await self.desktop.next_frame(origin.seq, origin.window)
-        await self.desktop.visible_controls()
+        await self.desktop.next_frame(origin.seq, origin.window, require_scan=True)
         self.check_current()
         frame = self.frame
         if not frame or not task.matches(frame):
@@ -791,8 +790,6 @@ class SessionController:
                 )
                 if span.get("outcome") == "done":
                     tasks.end(turn, "done")
-                elif self.state.clarification:
-                    tasks.end(turn, "awaiting_details")
                 else:
                     tasks.pause(turn, uncertain=bool(span.get("unconfirmed_operation")))
 
@@ -801,8 +798,13 @@ class SessionController:
         work = self._work()
         if source in {"typed", "speech"} and (paused := self.state.tasks.paused):
             self._undispatched = None
-            choice = await paused_intent(work, paused, text)
-            self.check_current()
+            try:
+                choice = await paused_intent(work, paused, text)
+                self.check_current()
+            except (Exception, asyncio.CancelledError):
+                # An unresolved instruction may have withdrawn an earlier requirement.
+                paused.resumable = False
+                raise
             if self.state.tasks.paused is not paused:
                 return
             if choice == "resume":
@@ -816,8 +818,14 @@ class SessionController:
                 self.emit("pause", message="Stopped")
                 self.shutdown()
                 return
-            if choice != "new":
+            if choice == "hold":
                 self.emit("status", message="Task paused")
+                return
+            if choice != "new":
+                paused.resumable = False
+                self.emit(
+                    "status", message="Task paused. Cancel it and give the updated request in full."
+                )
                 return
         async with speculate(work, text, source) as candidate:
             await self._route(work, text, source, candidate)

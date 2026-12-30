@@ -9,7 +9,8 @@ from .context import Work
 
 async def paused_intent(work: Work, task: Task, text: str) -> str:
     choices = {
-        "hold": "Stay paused, including ambiguity, acknowledgement or a proposed change to the task",
+        "hold": "Stay paused, including acknowledgement or hesitation without changed requirements",
+        "revise": "Correction, objection, proposed change or uncertainty about the original requirements",
         "resume": "Explicitly resume this exact paused task without changing its requirements",
         "cancel": "Cancel the paused task",
         "stop": "End the entire session",
@@ -26,7 +27,7 @@ async def paused_intent(work: Work, task: Task, text: str) -> str:
             )
         },
     )
-    return result.get("handback", "hold")
+    return result.get("handback", "revise")
 
 
 async def assess(work: Work, task: Task, frame: Frame, action: Action | None = None) -> str:

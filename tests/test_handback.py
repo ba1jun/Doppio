@@ -184,6 +184,129 @@ class HandbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.actions())
         self.assertIs(task, tasks.paused)
 
+    async def test_replacing_a_pause_with_full_history_preserves_the_extended_task(self):
+        await self.pause()
+        tasks = self.s.state.tasks
+        tasks.start(10, "Fill the contact form", "new", None)
+        tasks.end(10, "awaiting_details")
+        for turn in range(11, 11 + tasks.recent.maxlen - 1):
+            tasks.start(turn, "Another task", "new", None)
+            tasks.end(turn, "done")
+        tasks.start(20, "The second field", "t10", {"question": "Which field?"})
+        tasks.active.bind(self.s.frame)
+        self.assertTrue(tasks.pause(20))
+        self.assertEqual(tasks.paused.details, ("The second field",))
+        self.assertEqual(tasks.recent[0].result, "cancelled")
+        self.assertIsNone(tasks.find("t10"))
+
+    async def test_hold_preserves_explicit_handback_after_a_new_scan(self):
+        await self.pause()
+        self.task_choice = "hold"
+        await self.resume()
+        self.task_choice = "resume"
+        self.send("say", text="Continue")
+        await asyncio.sleep(0)
+        self.send(
+            "frame",
+            seq=3,
+            app="Writer",
+            window=WINDOW,
+            target=WINDOW,
+            image="",
+            windows=[dict(key=WINDOW, front=True, name="Writer")],
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(self.actions())
+        self.send(
+            "controls", seq=3, window=WINDOW, items=[dict(id=LAST, label="Last", role="AXEmptyField")]
+        )
+        await self.until(lambda: self.actions() or "work" not in self.s.jobs)
+        self.assertEqual(len(self.actions()), 1)
+
+    async def test_unresolved_change_cannot_be_ignored_on_resume(self):
+        await self.pause()
+        self.model.ask.side_effect = TimeoutError()
+        self.send("say", text="Leave that one alone")
+        await self.until(lambda: "work" not in self.s.jobs)
+        self.model.ask.side_effect = self.vote
+        await self.resume()
+        self.assertFalse(self.actions())
+        self.assertFalse(self.s.state.tasks.paused.resumable)
+
+    async def test_missing_receipt_cannot_be_retried_by_another_resume(self):
+        await self.pause()
+        await self.resume(fields=(LAST,))
+        self.s.pending[self.actions()[0]["id"]].set_exception(TimeoutError())
+        await self.until(lambda: "work" not in self.s.jobs)
+        self.assertTrue(self.s.state.tasks.paused.uncertain)
+        self.events.clear()
+        await self.resume(seq=3, fields=(LAST,))
+        self.assertFalse(self.actions())
+        self.assertEqual(self.model.sequence.await_count, 2)
+
+    async def test_unclassified_receipt_keeps_delivery_unknown(self):
+        await self.pause()
+        await self.resume(fields=(LAST,))
+        self.send("receipt", id=self.actions()[0]["id"], result="Unknown failure")
+        await self.until(lambda: "work" not in self.s.jobs)
+        self.assertTrue(self.s.state.tasks.paused.uncertain)
+
+    async def test_changed_requirements_retire_the_original_resume_target(self):
+        await self.pause()
+        self.task_choice = "revise"
+        self.send("say", text="Leave the last field blank instead")
+        await self.until(lambda: "work" not in self.s.jobs)
+        self.task_choice = "resume"
+        await self.resume(seq=3)
+        self.assertFalse(self.actions())
+        self.assertIsNotNone(self.s.state.tasks.paused)
+        self.assertEqual(self.model.sequence.await_count, 1)
+
+    async def test_heartbeat_waits_for_new_control_evidence(self):
+        await self.pause()
+        self.send("say", text="Continue")
+        await asyncio.sleep(0)
+        self.send(
+            "frame",
+            seq=2,
+            app="Writer",
+            window=WINDOW,
+            target=WINDOW,
+            image="",
+            windows=[dict(key=WINDOW, front=True, name="Writer")],
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(
+            any("handback_check" in call.args[1] for call in self.model.ask.await_args_list)
+        )
+        self.send(
+            "controls", seq=2, window=WINDOW, items=[dict(id=FIRST, label="First", role="AXEmptyField")]
+        )
+        await self.until(lambda: "work" not in self.s.jobs)
+        self.assertFalse(self.actions())
+        self.assertIsNotNone(self.s.state.tasks.paused)
+
+    async def test_resumed_planner_cannot_open_an_unscoped_clarification(self):
+        await self.pause()
+        self.model.sequence.side_effect = None
+        self.model.sequence.return_value = ActionSequence.model_validate(
+            dict(actions=[dict(op="ask")], say="Replace both values?")
+        )
+        await self.resume()
+        self.assertIsNone(self.s.state.clarification)
+        self.assertIsNotNone(self.s.state.tasks.paused)
+        self.assertFalse(self.actions())
+
+    async def test_planner_cannot_overrule_remaining_progress_check(self):
+        await self.pause()
+        self.model.sequence.side_effect = None
+        self.model.sequence.return_value = ActionSequence.model_validate(
+            dict(actions=[dict(op="done")], say="All done")
+        )
+        await self.resume()
+        self.assertIsNotNone(self.s.state.tasks.paused)
+        self.assertNotIn("All done", [e.get("text") for e in self.events])
+
     async def test_takeover_during_review_invalidates_late_result(self):
         await self.pause()
         started = asyncio.Event()
