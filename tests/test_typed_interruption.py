@@ -10,6 +10,9 @@ from doppio.runtime import Session
 from tests.test_backend import config
 
 
+TYPED_HOLD = json.loads(Path("protocol/fixtures/scenarios.json").read_text())["typed_hold"]
+
+
 class TypedInterruption(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.events = []
@@ -30,7 +33,7 @@ class TypedInterruption(unittest.IsolatedAsyncioTestCase):
         return self.s.jobs["interruption"]
 
     async def test_same_turn_acknowledgement(self):
-        case = json.loads(Path("protocol/fixtures/scenarios.json").read_text())["typed_hold"]
+        case = TYPED_HOLD
         await self.submit("backchannel", case["submission"])
         self.assertEqual([e for e in self.events if "playback" in e], case["events"])
         self.assertFalse(self.work.done())
