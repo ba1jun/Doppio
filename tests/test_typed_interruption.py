@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, Mock
 from doppio.runtime import Session
 from tests.test_backend import config
 
-
 TYPED_HOLD = json.loads(Path("protocol/fixtures/scenarios.json").read_text())["typed_hold"]
 
 
