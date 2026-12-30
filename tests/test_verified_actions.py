@@ -199,22 +199,14 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
         self.desktop.metric.assert_any_call("goal_done", 1)
         self.work.ui.reply.assert_not_called()
 
-    async def test_clarification_distinguishes_edit_goal_and_target_without_retry(self):
-        question = Finish(op="ask")
-        self.models.reason.return_value = Plan(alternatives=[question], say="Can you clarify?")
-        self.models.select.side_effect = None
-        self.models.select.return_value = question
-        for problem, reason in [
-            (UnclearTextEdit, "unclear_text_edit"),
-            (UnclearGoal, "unclear_goal"),
-            (MissingTarget, "missing_target"),
-        ]:
-            with self.subTest(reason=reason), patch("doppio.core.agent._execute", side_effect=problem):
+    async def test_review_uncertainty_never_delegates_verification_to_the_user(self):
+        for problem in (UnclearTextEdit, UnclearGoal, MissingTarget):
+            with self.subTest(problem=problem), patch("doppio.core.agent._execute", side_effect=problem):
+                self.work.ui.reply.reset_mock()
                 await execute(self.work, "Update the note", "typed", "command")
-                state, image = self.models.reason.await_args.args
-                self.assertEqual(state["verification"], reason)
-                self.assertEqual(state["available_ops"], ["ask"])
-                self.assertEqual(image, "")
+                self.work.ui.reply.assert_called_once()
+                self.assertIsNone(self.work.state.clarification)
+        self.models.reason.assert_not_awaited()
         self.desktop.dispatch.assert_not_awaited()
 
     async def test_2048_direct_result_continues_past_terminal_hint_and_verifies_board(self):
@@ -1282,12 +1274,18 @@ class VerifiedActions(unittest.IsolatedAsyncioTestCase):
             )
             self.desktop.modal_active = mode == "overlay"
             direct = self.direct("single", button_goal="gesture")
-            self.models.reason.return_value = Plan(alternatives=[Finish(op="ask")], say="Which window?")
-            self.models.select.side_effect = lambda p, *_: p.alternatives[0]
-            with self.subTest(mode=mode):
-                await execute(self.work, self.request, "typed", "command", direct=direct)
-                self.assertEqual(self.models.reason.await_args.args[0]["verification"], "missing_target")
-                self.desktop.dispatch.assert_not_awaited()
+            for computer in (None, AsyncMock()):
+                self.desktop.metric.reset_mock()
+                self.work.ui.reply.reset_mock()
+                with self.subTest(mode=mode, stream=bool(computer)):
+                    work = replace(self.work, computer=computer)
+                    await execute(work, self.request, "typed", "command", direct=direct)
+                    self.desktop.metric.assert_any_call("goal_blocked", 1)
+                    self.work.ui.reply.assert_called_once()
+                    self.models.reason.assert_not_awaited()
+                    self.desktop.dispatch.assert_not_awaited()
+                    if computer:
+                        computer.sequence.assert_not_awaited()
 
     async def test_explicit_gesture_overrides_more_and_does_not_act_on_dialog(self):
         self.goal = "gesture"
