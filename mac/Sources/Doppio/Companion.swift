@@ -44,7 +44,6 @@ import SwiftUI
   private var awaitingTakeover: Int?
   private var committedAt: TimeInterval?
   private var turnTiming = TurnTiming()
-  private var submittedAt: TimeInterval?
   private var reviewAt: TimeInterval?
   private var draftingFor: UUID?
   @Published private var answeringByVoice: String?
@@ -120,7 +119,13 @@ import SwiftUI
   private var hold = false
   private var outputHeld = false
   private var nextSubmission = 0
-  private var typed: (id: Int, text: String, acknowledged: Bool)?
+  private struct TypedSubmission {
+    let id: Int
+    let text: String
+    let submittedAt: TimeInterval
+    var acknowledged = false
+  }
+  private var typed: [TypedSubmission] = []
   private var frameReady = false
   private var annotationWindow: String?
   private var displayedCaptions: [Message] = []
@@ -175,15 +180,15 @@ import SwiftUI
     return true
   }
 
+  var committedRequest: String {
+    guard let request, request.epoch == epoch, request.turn == turn else { return "" }
+    return request.text
+  }
+
   // Wire revocation and capture callbacks independently of starting hardware
   // or the service. A stalled capture must be stoppable without provider I/O.
   func bindSession() {
-    gate.committedRequest = { [weak self] in
-      guard let self, let request = self.request, request.epoch == self.epoch,
-        request.turn == self.turn
-      else { return "" }
-      return request.text
-    }
+    gate.committedRequest = { [weak self] in self?.committedRequest ?? "" }
     gate.onReview = { [weak self] proposal in
       self?.presentConfirmation(proposal)
     }
@@ -461,7 +466,6 @@ import SwiftUI
   func takeControl() {
     guard active, awaitingTakeover == nil else { return }
     turnTiming = TurnTiming()
-    submittedAt = nil
     cancelTargeting()
     clearWindowMarks()
     gate.revoke()
@@ -471,7 +475,7 @@ import SwiftUI
     queuedDraft = nil
     busy = false
     performing = false
-    typed = nil
+    typed.removeAll()
     takeoverSerial += 1
     awaitingTakeover = takeoverSerial
     status = listening ? "Listening" : "Ready"
@@ -613,6 +617,9 @@ import SwiftUI
         return
       }
     }
+    // A keyboard session may have created its first playback device just above.
+    // Queue in-flight blocks on the same bounded player without starting it.
+    if hold { audio.setPlaybackHeld(true) }
     guard audio.play(data) else {
       audioInterrupted()
       return
@@ -674,7 +681,6 @@ import SwiftUI
           {
             guard reference == WindowDirectory.reference(fresh) else { break }
             self.refreshDraft = nil
-            self.submittedAt = start
             self.submit()
             return
           }
@@ -690,12 +696,17 @@ import SwiftUI
       }
       return
     }
+    // Keep each request until the service identifies the committed submission.
+    // Never evict a request that might still own a desktop action.
+    guard typed.count < 16 else {
+      pause("Too many pending submissions. Please retry.")
+      return
+    }
     gate.revoke(keepLease: true)
     audio.setPlaybackHeld(true)
     hold = true
     nextSubmission += 1
-    typed = (nextSubmission, draft, false)
-    submittedAt = uptime
+    typed.append(TypedSubmission(id: nextSubmission, text: draft, submittedAt: uptime))
     bridge.send(ClientMessage.say(epoch: epoch, text: draft, submission: nextSubmission))
     draft = ""
     busy = true
@@ -726,9 +737,8 @@ import SwiftUI
   }
 
   func cancelTask() {
-    typed = nil
+    typed.removeAll()
     turnTiming = TurnTiming()
-    submittedAt = nil
     if automaticStartPending {
       pause()
       return
@@ -831,7 +841,7 @@ import SwiftUI
   }
 
   func suspend(_ reason: String = "Paused") {
-    typed = nil
+    typed.removeAll()
     automaticStartPending = false
     startupInput = nil
     if active {
@@ -845,7 +855,6 @@ import SwiftUI
 
   func pause(_ message: String = "Paused", stop: Bool = false) {
     turnTiming = TurnTiming()
-    submittedAt = nil
     // Revoke locally first. No IPC or model acknowledgement on this path.
     automaticStartPending = false
     startupInput = nil
@@ -853,7 +862,7 @@ import SwiftUI
     approvedAt = nil
     committedAt = nil
     active = false
-    typed = nil
+    typed.removeAll()
     outputHeld = false
     request = nil
     independentAudio = false
@@ -1027,22 +1036,23 @@ import SwiftUI
         awaitingTakeover = nil
       }
       turn = version
-      if let pending = typed, msg["submission"] as? Int == pending.id {
+      if let id = msg["submission"] as? Int, let index = typed.firstIndex(where: { $0.id == id }) {
+        let pending = typed[index]
+        typed.removeFirst(index + 1)
         request = (epoch, turn, pending.text)
         chinese = Confirmation.chinese(pending.text)
-        typed = nil
+        turnTiming = TurnTiming(from: pending.submittedAt)
       } else {
         request = nil
-        if typed?.acknowledged == true { typed = nil }
+        typed.removeAll { $0.acknowledged }
+        turnTiming = TurnTiming()
       }
-      turnTiming = TurnTiming(from: request == nil ? nil : submittedAt)
-      submittedAt = nil
       latency = ""
       cancelTargeting()
       approvedAt = nil
       committedAt = nil
       performing = false
-      hold = typed != nil
+      hold = !typed.isEmpty
       outputHeld = false
       gate.revoke(keepLease: true)
       let wasPlaying = playbackLevel != nil
@@ -1059,15 +1069,32 @@ import SwiftUI
       pause(msg["message"] as? String ?? "Paused")
       return
     }
-    // A newer typed submission supersedes every earlier hold, even on the same turn.
-    if event == .status, version == turn, awaitingTakeover == nil,
-      let pending = typed, msg["submission"] as? Int == pending.id,
-      msg["playback"] as? String == "hold"
-    {
-      typed?.acknowledged = true
-      hold = false
+    guard version == turn, awaitingTakeover == nil else { return }
+    if event == .status, let playback = msg["playback"] as? String {
+      guard !hold || !typed.isEmpty else { return }
+      if playback == "hold" {
+        if let id = msg["submission"] as? Int {
+          guard let index = typed.firstIndex(where: { $0.id == id }) else { return }
+          typed.removeFirst(index)
+          typed[0].acknowledged = true
+          hold = typed.count > 1
+        }
+        outputHeld = true
+        audio.setPlaybackHeld(true)
+      } else {
+        if typed.first?.acknowledged == true { typed.removeFirst() }
+        outputHeld = false
+        if playback == "discard" {
+          turnTiming = TurnTiming()
+          audio.silence()
+        }
+        // A release for an earlier submission cannot unpause a newer one.
+        audio.setPlaybackHeld(hold)
+      }
     }
-    guard version == turn, !hold, awaitingTakeover == nil else { return }
+    // Audio sent before the service saw the submission belongs to the paused
+    // stream. The device drops its queue on invalidation, discard or takeover.
+    guard !hold || (event == .pcm && !typed.isEmpty && review == nil) else { return }
     if outputHeld && (event == .action || event == .targetWindow || event == .pcm) { return }
     switch event {
     case .release:
@@ -1085,29 +1112,10 @@ import SwiftUI
     case .status:
       status = msg["message"] as? String ?? ""
       busy = true
-      if typed?.acknowledged == true, let playback = msg["playback"] as? String,
-        playback == "resume" || playback == "discard"
+      if status == "Thinking…", let commit = committedAt,
+        let elapsed = msg["voice_elapsed_ms"] as? Int
       {
-        typed = nil
-        submittedAt = nil
-      }
-      switch msg["playback"] as? String {
-      case "hold":
-        outputHeld = true
-        audio.setPlaybackHeld(true)
-      case "resume":
-        outputHeld = false
-        audio.setPlaybackHeld(false)
-      case "discard":
-        outputHeld = false
-        turnTiming = TurnTiming()
-        audio.silence()
-      default:
-        if status == "Thinking…", let commit = committedAt,
-          let elapsed = msg["voice_elapsed_ms"] as? Int
-        {
-          turnTiming = TurnTiming(from: commit - Double(elapsed) / 1000)
-        }
+        turnTiming = TurnTiming(from: commit - Double(elapsed) / 1000)
       }
     case .confirmationOnset:
       guard mic && listening, let review, review.id == msg["id"] as? String else { return }
