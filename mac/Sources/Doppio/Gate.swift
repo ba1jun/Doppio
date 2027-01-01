@@ -1267,6 +1267,16 @@ struct Lease {
           })
         return ("Control activated. Check the resulting page.", start)
       }
+      if item.role == "AXButton", item.windowAction == nil {
+        let start = try NativeButton.press(
+          item, on: target,
+          valid: {
+            self.generation == ticket && self.eligible(target) && self.now < r.expires
+              && InputEvidence.accepts(r.frame, current: self.capture.current, resolved: named)
+          },
+          starting: { self.delivery = .unknown })
+        return ("Control activated. Check the resulting page.", start)
+      }
       if item.windowAction != nil {
         guard named,
           RoutineInput.allowsWindowButton(
